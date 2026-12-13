@@ -1,6 +1,6 @@
 ---
 name: reflect
-description: Spawn three parallel review subagents over the active transcript, surface learnings, and route each to a concrete edit on an existing skill. Use when the user says reflect.
+description: Spawn a fresh review subagent over the active transcript, surface learnings, and route each to a concrete edit on an existing skill. Use when the user says reflect.
 disable-model-invocation: true
 ---
 
@@ -16,25 +16,19 @@ Invoke when the user says "reflect" or "/reflect". Skip when the conversation is
 
 ### 1. Locate the active transcript
 
-The parent finds its own transcript file before fanning out per `../daz-mode/references/harnesses.md`. Use only the active workspace's transcript directory. Never glob across every project's directory. That crosses workspace boundaries and reads private chats from unrelated projects.
+The parent finds its own transcript file before spawning the reviewer per `../daz-mode/references/harnesses.md`. Use only the active workspace's transcript directory. Never glob across every project's directory. That crosses workspace boundaries and reads private chats from unrelated projects.
 
 Take the newest candidates first (`ls -t`). Confirm a candidate by finding the conversation's opening user prompt in its first user message. Take the matching path. If no path resolves, write a tight digest of the session and pass that instead.
 
-### 2. Spawn three reviewers in parallel
+### 2. Spawn one fresh reviewer
 
-Spawn three subagents in parallel using your harness's subagent tool (`../daz-mode/references/harnesses.md`) in agent mode (not read-only, since reviewers may need MCP access for context lookups). If your harness has no subagent tool or runs single-threaded, run each role yourself sequentially. "Your configured ... model" means the matching role in the `setup-dzstack` model file (`~/.cursor/rules/daz-models.mdc` or `~/.agents/daz-models.md`).
+Spawn one fresh subagent using your harness's subagent tool (`../daz-mode/references/harnesses.md`) in agent mode (not read-only, since it may need MCP access for context lookups). It must be a fresh agent, not the main session: an unanchored read of the transcript is the point. If your harness has no subagent tool, apply the lenses and the synthesis yourself in sequence. "Your configured ... model" means the matching role in the `setup-dzstack` model file (`~/.cursor/rules/daz-models.mdc` or `~/.agents/daz-models.md`). Use your configured `reflect-judgment` model (child of `reviewer` in `setup-dzstack`).
 
-| Lens | `model` | Prompt template |
-|---|---|---|
-| Judgment | your configured `reflect-judgment` model (child of `critique` in `setup-dzstack`) | `references/judgment-reviewer.md` |
-| Tooling | your configured `reflect-tooling` model (child of `architect` in `setup-dzstack`) | `references/tooling-reviewer.md` |
-| Divergent | your configured `reflect-judgment` model (child of `critique` in `setup-dzstack`) | `references/divergent-reviewer.md` |
-
-Pass each template verbatim, substituting the transcript path or digest where marked. Reviewers return findings in the response body.
+Give it the transcript path or digest and the three lens prompts verbatim: `references/judgment-reviewer.md`, `references/tooling-reviewer.md` and `references/divergent-reviewer.md`. It applies each lens to the transcript in turn and keeps each lens's findings apart.
 
 ### 3. Synthesize
 
-Run one synthesis subagent using your configured `reflect-judgment` model (child of `critique` in `setup-dzstack`) in agent mode. Use `references/synthesizer.md` verbatim, with each reviewer's full output inlined where marked. The synthesizer returns a structured Accepted / Rejected / Backlog list.
+The same subagent then writes the synthesis with `references/synthesizer.md` verbatim, using its own three sets of findings in place of the reviewer outputs. It returns a structured Accepted / Rejected / Backlog list.
 
 ### 4. Structural enforcement check
 

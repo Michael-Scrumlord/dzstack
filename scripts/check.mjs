@@ -150,7 +150,12 @@ if (sickoAgent !== sickoRef) add("agents/comment-sicko.md and skills/no-comments
 
 const router = readFileSync(join(skillsDir, "daz-mode", "SKILL.md"), "utf8");
 for (const file of playbooks) if (!router.includes(`playbooks/${file}`)) add(`daz-mode router: playbook ${file} is unreachable (not in the router)`);
-for (const skill of skills.filter((s) => s.startsWith("principle-"))) if (!router.includes(`\`${skill}\``)) add(`daz-mode principles index: ${skill} is missing`);
+// A principle is reachable when the router or another skill (its playbooks included) names it.
+const mdFiles = readdirSync(skillsDir, { recursive: true }).filter((f) => f.endsWith(".md"));
+for (const skill of skills.filter((s) => s.startsWith("principle-"))) {
+  const named = mdFiles.some((f) => !f.startsWith(`${skill}/`) && readFileSync(join(skillsDir, f), "utf8").includes(skill));
+  if (!named) add(`${skill} is unreachable: neither the daz-mode router nor another skill names it`);
+}
 
 for (const w of warnings) console.log(`warning: ${w}`);
 if (problems.length) {

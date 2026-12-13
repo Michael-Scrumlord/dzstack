@@ -172,13 +172,16 @@ for (const pr of prSections) {
 		const b = block(name);
 		if (b && boxes(b.lines).length === 0) fail(b.n, `${pr.title}: ${name} has no box`);
 	}
-	for (const name of ["Verify, unit.", "Verify, live.", "Verify, perf."]) {
+	const isNone = (b) => b.rest.startsWith("None.");
+	for (const name of ["Verify, live.", "Verify, perf."]) {
 		const b = block(name);
-		if (b && !b.rest.startsWith(RULE)) fail(b.n, `${pr.title}: ${name} does not open with the rule`);
+		if (!b || !isNone(b)) continue;
+		if (b.rest.slice("None.".length).trim() === "") fail(b.n, `${pr.title}: ${name} says None but gives no reason`);
+		if (boxes(b.lines).length) fail(b.n, `${pr.title}: ${name} says None but has boxes`);
 	}
 
 	const live = block("Verify, live.");
-	if (live) {
+	if (live && !isNone(live)) {
 		if (!live.rest.includes(LANES)) fail(live.n, `${pr.title}: Verify, live lacks "${LANES}"`);
 		const lanes = boxes(live.lines).map((b) => ({ ...b, m: b.text.match(/^Lane (\d+)\. /) }));
 		const numbers = lanes.filter((b) => b.m).map((b) => Number(b.m[1]));
@@ -197,7 +200,7 @@ for (const pr of prSections) {
 	}
 
 	const perf = block("Verify, perf.");
-	if (perf) {
+	if (perf && !isNone(perf)) {
 		const items = boxes(perf.lines).map((b) => b.text.split(" ")[0]);
 		if (items.join("|") !== PERF_ITEMS.join("|")) fail(perf.n, `${pr.title}: perf boxes are [${items.join(", ")}], expected [${PERF_ITEMS.join(", ")}]`);
 	}

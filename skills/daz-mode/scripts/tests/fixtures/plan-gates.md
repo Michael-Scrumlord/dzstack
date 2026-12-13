@@ -63,15 +63,15 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 - [ ] A note shows its tags under its title.
 
-**Verify, unit.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
+**Verify, unit.**
 
 - [ ] `src/notes.test.ts` gains a case for two tags. Run `npm test`.
 
-**Verify, live.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked. Live lanes at the PR head, per the boot recipe.
+**Verify, live.** Live lanes at the PR head, per the boot recipe.
 
 - [ ] Lane 1. Regression lane against trunk. Open a note at trunk and head. Save `p1-lane1.png`. Pass when both show the same text and head shows the tag row.
 
-**Verify, perf.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
+**Verify, perf.**
 
 - [ ] Metric. Time to open a note.
 - [ ] Probe. Open a note ten times at trunk and head, interleaved.
@@ -104,15 +104,15 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 - [ ] Searching for a tag finds its notes.
 
-**Verify, unit.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
+**Verify, unit.**
 
 - [ ] `src/index.test.ts` gains a tag search case. Run `npm test`.
 
-**Verify, live.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked. Live lanes at the PR head, per the boot recipe.
+**Verify, live.** Live lanes at the PR head, per the boot recipe.
 
 - [ ] Lane 1. Regression lane against trunk. Search for a word at trunk and head. Save `p2-lane1.png`. Pass when both list the same notes.
 
-**Verify, perf.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
+**Verify, perf.**
 
 - [ ] Metric. Search latency.
 - [ ] Probe. Twenty searches at the parent head and at head, interleaved.
@@ -141,15 +141,15 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 - [ ] Choosing the tag "home" lists only notes tagged home.
 
-**Verify, unit.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
+**Verify, unit.**
 
 - [ ] `src/list.test.ts` gains a filter case. Run `npm test`.
 
-**Verify, live.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked. Live lanes at the PR head, per the boot recipe.
+**Verify, live.** Live lanes at the PR head, per the boot recipe.
 
 - [ ] Lane 1. Regression lane against trunk. Open the list at trunk and head. Save `p3-lane1.png`. Pass when both list the same notes and head shows the filter.
 
-**Verify, perf.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
+**Verify, perf.**
 
 - [ ] Metric. Time to filter 2,000 notes.
 - [ ] Probe. Filter ten times at the parent head and at head, interleaved.

@@ -66,6 +66,59 @@ describe("check-plan phase gates", () => {
 		expect(out).toContain("operator lane has no pass predicate");
 	});
 
+	const p2Perf = `**Verify, perf.**
+
+- [ ] Metric. Search latency.
+- [ ] Probe. Twenty searches at the parent head and at head, interleaved.
+- [ ] Baseline. The parent head median from the same interleaved run as head's.
+- [ ] Rule. Head is no more than 10 percent slower.
+`;
+	const p2Live = `**Verify, live.** Live lanes at the PR head, per the boot recipe.
+
+- [ ] Lane 1. Regression lane against trunk. Search for a word at trunk and head. Save \`p2-lane1.png\`. Pass when both list the same notes.
+`;
+
+	it("states the verification rule once and accepts blocks without it", () => {
+		expect(fixture.split("Tests alone are not sufficient verification.").length - 1).toBe(1);
+		const { code, out } = check(fixture);
+		expect(out).toContain("0 problems");
+		expect(code).toBe(0);
+	});
+
+	it("fails a plan that does not state the verification rule", () => {
+		const { code, out } = check(swap(fixture, "Tests alone are not sufficient verification.", "Tests are enough."));
+		expect(out).toContain("How to read this lacks");
+		expect(code).toBe(1);
+	});
+
+	it("passes a perf block that says None with a reason", () => {
+		const { code, out } = check(swap(fixture, p2Perf, "**Verify, perf.** None. Searching reads the index once and adds no loop.\n"));
+		expect(out).toContain("3 PR sections, 0 problems");
+		expect(code).toBe(0);
+	});
+
+	it("passes a live block that says None with a reason", () => {
+		const { code, out } = check(swap(fixture, p2Live, "**Verify, live.** None. The change has no surface a lane can drive.\n"));
+		expect(out).toContain("3 PR sections, 0 problems");
+		expect(code).toBe(0);
+	});
+
+	it("fails a None block that gives no reason", () => {
+		const { code, out } = check(swap(fixture, p2Perf, "**Verify, perf.** None.\n"));
+		expect(out).toContain("Verify, perf. says None but gives no reason");
+		expect(code).toBe(1);
+	});
+
+	it("fails a None block that still has boxes", () => {
+		const { out } = check(swap(fixture, "**Verify, perf.**\n\n- [ ] Metric. Search latency.", "**Verify, perf.** None. Reason given.\n\n- [ ] Metric. Search latency."));
+		expect(out).toContain("Verify, perf. says None but has boxes");
+	});
+
+	it("still fails a perf block with missing boxes when it does not say None", () => {
+		const { out } = check(swap(fixture, p2Perf, "**Verify, perf.**\n"));
+		expect(out).toContain("perf boxes are []");
+	});
+
 	it("fails the playbook's unfilled template", () => {
 		const playbook = readFileSync(join(here, "..", "..", "playbooks", "multi-phase-plan.md"), "utf8");
 		const template = playbook.split("````markdown\n")[1]?.split("\n````")[0] ?? "";

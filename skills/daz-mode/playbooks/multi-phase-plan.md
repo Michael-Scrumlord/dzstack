@@ -10,7 +10,7 @@
 6. Run `node skills/daz-mode/scripts/check-plan.mjs <plan.md>` and fix every line it prints (the **principle-encode-lessons-in-structure** skill). A plan already in execution keeps the gates it was written with and is not re-checked.
 7. Hand back. Post the plan path and the script's output, then stop. Execution starts on the operator's explicit go, under the execution playbook the plan names.
 
-**Verification.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked (the **principle-prove-it-works** skill). That sentence is the verification rule. Every verification block opens with it. The live block is mandatory. Live lanes at the PR head drive the real surface through its control skill (single-agent sequentially by default, or in parallel via the **swarm** skill when requested). Each lane is one box with a concrete scenario, the screenshot or artifact it saves, and its pass predicate. Lane 1 is the **Regression lane against trunk.** It runs the same load-bearing scenario on trunk and head. If trunk does not have the feature, the lane records that fact and gates the behavior the diff adds plus the end state the user waits for instead of inventing a trunk result. Add one lane per distinct user-facing scenario the PR touches. The perf gate is dual-sided. Trunk and head must both produce the named metric. If trunk lacks the feature, also isolate the work the diff adds and set an absolute budget for that work plus the end-to-end state the user waits for. Do not claim a ratio between unlike scenarios. The perf block names the metric, the interleaved probe, the trunk baseline taken in that same interleaved run, and the rule with the number that fails. A trunk number from an earlier run or a quieter moment is not a baseline.
+**Verification.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked (the **principle-prove-it-works** skill). That sentence is the verification rule. State it once, under **How to read this**, and do not repeat it in each block. The unit block always has boxes. The live block is mandatory unless the PR has no live surface, and the perf block is mandatory unless the PR carries no performance risk. A block that does not apply reads `**Verify, live.** None. <Why.>` or `**Verify, perf.** None. <Why.>`, gives the reason and has no boxes. Live lanes at the PR head drive the real surface through its control skill (single-agent sequentially by default, or in parallel via the **swarm** skill when requested). Each lane is one box with a concrete scenario, the screenshot or artifact it saves, and its pass predicate. Lane 1 is the **Regression lane against trunk.** It runs the same load-bearing scenario on trunk and head. If trunk does not have the feature, the lane records that fact and gates the behavior the diff adds plus the end state the user waits for instead of inventing a trunk result. Add one lane per distinct user-facing scenario the PR touches. The perf gate is dual-sided. Trunk and head must both produce the named metric. If trunk lacks the feature, also isolate the work the diff adds and set an absolute budget for that work plus the end-to-end state the user waits for. Do not claim a ratio between unlike scenarios. The perf block names the metric, the interleaved probe, the trunk baseline taken in that same interleaved run, and the rule with the number that fails. A trunk number from an earlier run or a quieter moment is not a baseline.
 
 **Phase gates.** The operator reviews at phase gates, not per PR. A PR that changes an interaction writes `**Review gate.** Phase <phase> gate.`, saves its screenshots and video in the phase's review folder, and does not stop. A PR whose mistake would be costly to undo after more PRs land on it (a data migration that rewrites rows, a public contract, a security boundary) is its own one-PR phase. A PR that changes no interaction writes `**Review gate.** None. <PR id> is not review-gated.` and no boxes under it. A check only a person can run (a real device, listening by ear, a physical TV) is an operator lane. It is listed under its phase gate, never in a PR's live block, and runs at the phase tip. A PR's verdict covers its own lanes. The gate's go needs every operator lane to PASS, or a waiver the operator names. A product question that comes up between gates goes in the handoff with options and a default. The program proceeds on the default unless the choice is costly to undo, and the question goes in the next gate message.
 
@@ -78,8 +78,8 @@ Paste these verbatim into every owner brief and every resume. When the operator 
 
 ### Verdict and merge, for every PR
 
-- [ ] At the merge-ready head SHA, run independent verification (or fan out via `skills/swarm/SKILL.md` when parallel lanes are configured). Check the gates lane, the live lanes from the PR's **Verify, live** block, the perf lane from its **Verify, perf** block, and an audit pass (`/interrogate`) that reads the diff and the receipts and distrusts the PR body.
-- [ ] Clean only when every lane is `PASS`. Findings go back to the owner. A new head gets a fresh verification pass and a fresh verdict.
+- [ ] At the merge-ready head SHA, run independent verification (or fan out via `skills/swarm/SKILL.md` when parallel lanes are configured). Check the gates lane, the live lanes from the PR's **Verify, live** block, the perf lane from its **Verify, perf** block (a block that says None adds no lane), and an audit pass (`/interrogate`) that reads the diff and the receipts and distrusts the PR body.
+- [ ] Clean only when every lane is `PASS`. Findings go back to the owner. A new head has no verdict until one is recorded at its SHA. When the patch-id is unchanged, record the existing verdict at the new SHA and note the patch-id. When it changed, run a fresh pass.
 - [ ] Give the audit pass the diff, the receipts, the PR's boxes, at most six named risks, and a token cap.
 - [ ] <The merge or append rule from the execution playbook, with the patch-id rule from `playbooks/shipping.md`.>
 - [ ] After each clean verdict, record the head SHA, patch-id and verdict in the handoff, then spawn the next owner the dependency graph allows without waiting for the operator.
@@ -122,16 +122,16 @@ Each live lane runs in an isolated worktree or environment at the PR head. Drive
 
 - [ ] <One observable result, with the exact log line or screen state.>
 
-**Verify, unit.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
+**Verify, unit.**
 
 - [ ] <Test file and the case it gains.> Run `<command>`.
 
-**Verify, live.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked. Live lanes at the PR head, per the boot recipe.
+**Verify, live.** Live lanes at the PR head, per the boot recipe.
 
 - [ ] Lane 1. Regression lane against trunk. Run <the same load-bearing scenario> at trunk and head. If trunk lacks the feature, record that and gate <the behavior the diff adds plus the end state the user waits for>. Save `<slug>.png`. Pass when <predicate>.
 - [ ] Lane 2. <Scenario.> Save `<slug>.png`. Pass when <predicate>.
 
-**Verify, perf.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
+**Verify, perf.**
 
 - [ ] Metric. <What is measured at both trunk and head. If trunk lacks the feature, also name the diff-added work and the end-to-end state the user waits for.>
 - [ ] Probe. <The command or procedure, run at trunk and at the head, interleaved. Both sides must produce the metric.>

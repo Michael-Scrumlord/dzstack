@@ -1,11 +1,11 @@
 ---
 name: setup-dzstack
-description: Configure role-to-model assignments and reasoning budgets for daz-mode. Use for /setup-dzstack, /dz-budget, or changing dzstack model choices.
+description: Configure role-to-model assignments and reasoning effort for daz-mode. Use for /setup-dzstack or changing dzstack model choices.
 ---
 
 # Setup dzstack
 
-Configure model roles and reasoning budgets for Daz Mode.
+Configure model roles and reasoning effort for Daz Mode.
 
 Settings are stored in a unified format compatible with all major agent harnesses:
 - **Project-Local Override (Optional):** `.dzstack/models.md` (takes precedence when present in a repository).
@@ -21,7 +21,6 @@ You do not need to configure every micro-task. dzstack uses **hierarchical role 
 ```
 code (Parent Role)
  ├── feature
- ├── bug-fix
  ├── refactoring
  ├── perf-issue
  └── hillclimb
@@ -41,17 +40,8 @@ reviewer (Parent Role)
  ├── arena cross-judge
  └── reflect-judgment
 
-ui-designer (Specialist: UI/UX, responsive layouts, design tokens)
- └── Fallback: code
-
-technical-writer (Specialist: READMEs, docs, PR descriptions, unslop)
- └── Fallback: architect
-
 fast-scout (Specialist: bulk directory sweeps, grep triage, swarm workers)
  └── Fallback: code
-
-product-strategist (Specialist: ideation, feasibility, marketability, roadmaps)
- └── Fallback: architect
 ```
 
 ---
@@ -70,24 +60,24 @@ Look for an existing configuration first, in this order: `.dzstack/models.md`, `
 
 **Legacy `pstack` Hook Neutralization (Claude Code):** If `~/.claude/pstack-models.md` exists, ensure it contains `session hook: off` (append or update that line if missing). Otherwise, `pstack`'s `SessionStart` hook in `~/.claude/settings.json` will inject conflicting `pstack` rules into every Claude Code session alongside `dzstack`.
 
-### 2b. Select Reasoning Budget & Thinking Parameters
-Current frontier models support native reasoning effort controls (`off`, `low`, `medium`, `high`) alongside explicit token budget caps.
+### 2b. Select Reasoning Effort
+Current frontier models take effort as their only reasoning control: they reject thinking-token budgets and cannot turn thinking off. The model file's `budget` line holds one of the levels below.
 
-When nothing exists to derive from, ask once for an operational reasoning budget:
-- `max : high reasoning (64k tokens)`: Maximum reasoning depth for complex architectural proofs and invariants.
-- `high : standard reasoning (16k tokens)`: Default deep reasoning for tricky domain modeling and concurrency.
-- `medium : balanced reasoning (4k tokens)`: Balanced performance for day-to-day implementation and refactoring.
-- `low : fast reasoning (1k tokens)`: Minimal reasoning latency for quick fixes and routine edits.
-- `off : direct execution (0 tokens)`: Thinking disabled for instant execution and deterministic tasks.
+When nothing exists to derive from, ask once for the level:
+- `max`: maximum reasoning depth for complex architectural proofs and invariants.
+- `high`: default deep reasoning for tricky domain modeling and concurrency.
+- `medium`: balanced reasoning for day-to-day implementation and refactoring.
+- `low`: minimal reasoning latency for quick fixes and routine edits.
+- `off`: leave effort unset, so the agent runs at its default.
 
-#### Thinking Parameter Mappings
-| Budget Tier | Native Parameter | Token Budget Equivalent | Best Used For |
-|---|---|---|---|
-| **`max`** | `effort: "high"` | 64,000 tokens | Multi-phase planning, core architecture, formal verification |
-| **`high`** | `effort: "high"` | 16,000 tokens | Tricky debugging, type-system design, cross-stack review |
-| **`medium`** | `effort: "medium"` | 4,000 tokens | Standard features, component authoring, refactoring |
-| **`low`** | `effort: "low"` | 1,024 tokens | Quick lint fixes, mechanical edits, unit test boilerplate |
-| **`off`** | `effort: "off"` | 0 tokens | Fast file sweeps, grep summaries, formatting |
+#### Effort Mappings
+| Level | Native Parameter | Best Used For |
+|---|---|---|
+| **`max`** | `effort: "high"` | Multi-phase planning, core architecture, formal verification |
+| **`high`** | `effort: "high"` | Tricky debugging, type-system design, cross-stack review |
+| **`medium`** | `effort: "medium"` | Standard features, component authoring, refactoring |
+| **`low`** | `effort: "low"` | Quick lint fixes, mechanical edits, unit test boilerplate |
+| **`off`** | unset | Fast file sweeps, grep summaries, formatting |
 
 In **Claude Code** the `Agent` tool's `effort` takes `low`, `medium`, `high`, `xhigh` or `max`, and only when the user or the model file asks for it explicitly: map `low` → `low`, `medium` → `medium`, `high` → `high`, `max` → `max`, and leave `off` unset (the agent runs at its default).
 
@@ -100,10 +90,7 @@ Display the configuration table (derived in step 2, or the defaults below). Prom
 | **`architect`** | Domain modeling, complex concurrency, type contracts | Deep reasoning model (e.g. Claude Code `opus`; Codex: the chat model at high effort) |
 | **`forensics`** | Code path tracing, regression archaeology | Fast retrieval model (e.g. Claude Code `sonnet`) |
 | **`reviewer`** | Adversarial review, breaking diffs before merge | Independent model family for unbiased second opinions |
-| **`ui-designer`** | Visual layouts, CSS, responsive states, design tokens | Multimodal vision model (e.g. Claude Code `opus`) |
-| **`technical-writer`** | Clean documentation, commit messages, PR briefs | High-precision prose model (e.g. Claude Code `opus`) |
 | **`fast-scout`** | Large directory scans, wide grep triage | Ultra-cheap, fast model (e.g. Claude Code `haiku`) |
-| **`product-strategist`** | Feature ideation, marketability, feasibility plans | Strategic reasoning model (e.g. Claude Code `opus`) |
 
 ---
 
@@ -139,21 +126,13 @@ alwaysApply: true
 # `inherit-parent` or `auto` runs that role on the parent chat model.
 # One file serves every harness, and slugs differ per harness: write `role: claude=sonnet, codex=inherit-parent`.
 # A harness with no entry of its own uses inherit-parent.
-# budget: high (effort: high, tokens: 16000)
+# budget: high (effort: high)
 # deny: fable, claude-fable-*      # models never to assign, whatever a role says (cost, policy); globs allowed
 code: inherit-parent
 architect: inherit-parent
 forensics: inherit-parent
 reviewer: inherit-parent
-ui-designer: inherit-parent
-technical-writer: inherit-parent
 fast-scout: inherit-parent
-product-strategist: inherit-parent
 ```
 
-### 5. Display the Invocation Roster
-Show the exact banner that will appear whenever `/daz-mode` is launched:
-```text
-[daz-mode active | Budget: <budget> | Code: <code-model> | Arch: <arch-model> | Review: <reviewer-model>]
-```
-Inform the user that the configuration is active and can be reconfigured anytime via `/setup-dzstack` or `/dz-budget`.
+Tell the user the configuration is active and that `/setup-dzstack` reconfigures it.

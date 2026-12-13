@@ -77,7 +77,7 @@ What to expect:
 ### 1. Core Engine & Router
 - `skills/daz-mode/SKILL.md`: Main execution harness, non-negotiables, complexity/static hygiene caps, and task router.
 - `skills/dzstack/SKILL.md`: Slash-command alias (`/dzstack`) that activates `daz-mode`.
-- `skills/setup-dzstack/SKILL.md`: Role-to-model configuration (`orchestrator`, `architect`, `code`, `fast`, plus child roles) and token budget gates.
+- `skills/setup-dzstack/SKILL.md`: Role-to-model configuration (`code`, `architect`, `forensics`, `reviewer`, plus child roles) and the reasoning effort level.
 - `skills/figure-it-out/SKILL.md`: Bespoke playbook generator for novel or cross-cutting engineering initiatives.
 - `skills/daz-mode/references/harnesses.md`: Canonical multi-harness adapter table (skill folders, model files, session transcripts, subagent tools, and structured-question tools across Cursor, Antigravity, Claude Code, Codex, OpenCode, and Pi).
 - `skills/daz-mode/references/forges.md`: One place that maps PR, CI and merge steps to GitHub (`gh`), Gitea (`tea`, MCP, or REST) and Origin.

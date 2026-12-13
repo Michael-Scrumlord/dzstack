@@ -28,8 +28,7 @@ code (Parent Role)
 architect (Parent Role)
  ├── judgment
  ├── hardest tasks
- ├── architect runners
- └── reflect-tooling
+ └── architect runners
 
 forensics (Parent Role)
  ├── how explorer / explainer
@@ -61,7 +60,7 @@ Look for an existing configuration first, in this order: `.dzstack/models.md`, `
 **Legacy `pstack` Hook Neutralization (Claude Code):** If `~/.claude/pstack-models.md` exists, ensure it contains `session hook: off` (append or update that line if missing). Otherwise, `pstack`'s `SessionStart` hook in `~/.claude/settings.json` will inject conflicting `pstack` rules into every Claude Code session alongside `dzstack`.
 
 ### 2b. Select Reasoning Effort
-Current frontier models take effort as their only reasoning control: they reject thinking-token budgets and cannot turn thinking off. The model file's `budget` line holds one of the levels below.
+Effort is the reasoning control this pack sets. Current Claude models reject thinking-token budgets and cannot turn thinking off, so the model file's `budget` line holds an effort level, not a token count.
 
 When nothing exists to derive from, ask once for the level:
 - `max`: maximum reasoning depth for complex architectural proofs and invariants.
@@ -73,7 +72,7 @@ When nothing exists to derive from, ask once for the level:
 #### Effort Mappings
 | Level | Native Parameter | Best Used For |
 |---|---|---|
-| **`max`** | `effort: "high"` | Multi-phase planning, core architecture, formal verification |
+| **`max`** | `effort: "max"`, or the harness's highest level | Multi-phase planning, core architecture, formal verification |
 | **`high`** | `effort: "high"` | Tricky debugging, type-system design, cross-stack review |
 | **`medium`** | `effort: "medium"` | Standard features, component authoring, refactoring |
 | **`low`** | `effort: "low"` | Quick lint fixes, mechanical edits, unit test boilerplate |

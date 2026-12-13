@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Figure It Out
 
-When the task matches no preset playbook, design one. The deliverable before writing code is the workflow itself: a sequence of phases that scales rigor to the task, executes the scientific method, and leaves an auditable decision trail. Bias toward more rigor. The cost of building the wrong thing dwarfs the cost of being careful.
+When the task matches no preset playbook, design one. The deliverable before writing code is the workflow itself: a sequence of phases that scales rigor to the task, executes the scientific method, and leaves an auditable decision trail. The cost of building the wrong thing dwarfs the cost of being careful.
 
 ---
 
@@ -21,7 +21,7 @@ Open a task checklist whose first item is to read the Principles section of the 
 Ground first, then commit. Do not begin the run until you can state:
 
 - **Definition of Done:** A falsifiable, testable predicate on the real artifact (**principle-prove-it-works**).
-- **Quantified Scope & Token Budget:** Estimated files touched, execution units, and turn budget to prevent runaway agent loops (**principle-guard-the-context-window**).
+- **Quantified Scope:** Estimated files touched and execution units. State any limit the user gave (**principle-guard-the-context-window**).
 - **Rigor Level:** Sized based on blast radius. High-stakes architectural changes and one-way doors get strict verification gates; low-stakes reversible edits get lean execution.
 
 Present the framing and trade-offs before committing to an extended run. Reversible work proceeds (**principle-never-block-on-the-human**), but a multi-hour autonomous run earns an upfront scope checkpoint.

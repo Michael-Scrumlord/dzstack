@@ -11,7 +11,6 @@ Investigation requests are strictly read-only. They produce a cited explanation,
 1. **Establish the Read-Only Invariant.**
    - Do not modify, create, or delete code files during an investigation.
    - Do not stage commits or open PRs.
-   - Throughput checkpoint: `n/a: read-only investigation`.
 
 2. **Single-Agent Forensics (Thorough File Reading).**
    - Conduct the investigation in the primary agent to avoid spawning token-duplicating subagents.

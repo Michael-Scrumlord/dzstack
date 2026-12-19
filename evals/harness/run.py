@@ -197,7 +197,7 @@ def run_checks(case, work, orig, meta):
     if (case["dir"] / "hidden").exists():
         mounts += ["-v", f"{case['dir'] / 'hidden'}:/hidden:ro"]
     p = docker(["--network", "none", *mounts, IMAGE, "bash", "/case/check.sh"], timeout=600)
-    checks = [json.loads(l) for l in p.stdout.splitlines() if l.startswith("{")]
+    checks = [json.loads(l) for l in p.stdout.split("\n") if l.startswith("{")]  # not splitlines(): it also splits on \x85, \u2028 and the like, which test output can carry
     if not checks:
         checks = [{"name": "check.sh produced no results", "weight": 1, "required": True, "pass": False,
                    "detail": (p.stdout + p.stderr)[-1500:]}]

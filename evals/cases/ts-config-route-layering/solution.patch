@@ -1,0 +1,344 @@
+diff --git a/src/defaults.ts b/src/defaults.ts
+index 8843b07..db5da31 100644
+--- a/src/defaults.ts
++++ b/src/defaults.ts
+@@ -1,4 +1,4 @@
+-import type { Auth, Config, PendingRoute } from "./model.ts";
++import type { Auth, Route, SettingsWithDefaults } from "./model.ts";
+ 
+ export function defaultAuth(): Auth {
+   return {
+@@ -7,21 +7,17 @@ export function defaultAuth(): Auth {
+   };
+ }
+ 
+-export function newRoute(id: string): PendingRoute {
++export function newRoute(id: string): Omit<Route, "target" | "retry"> {
+   return {
+     id,
+     enabled: true,
+     timeoutMs: 5000,
+     headers: {},
+-    retry: {
+-      attempts: 3,
+-      delayMs: 250,
+-    },
+     auth: null,
+   };
+ }
+ 
+-export function defaults(): Config {
++export function defaults(): SettingsWithDefaults {
+   const fallback = {
+     ...newRoute("fallback"),
+     target: "https://ingest.example.org/events",
+diff --git a/src/dump.ts b/src/dump.ts
+index dc62108..ca377eb 100644
+--- a/src/dump.ts
++++ b/src/dump.ts
+@@ -13,7 +13,11 @@ export function dumpConfig(config: Config): string {
+     delivery.signingKey = masked;
+   }
+   const routes = config.routes.map((route) => {
+-    const copy = { ...route };
++    const copy = {
++      ...route,
++      auth: route.auth === null ? null : { ...route.auth },
++      headers: { ...route.headers },
++    };
+     if (copy.auth !== null && typeof copy.auth.token === "string") {
+       copy.auth.token = masked;
+     }
+diff --git a/src/environment.ts b/src/environment.ts
+index 37a8eba..6e6e5fc 100644
+--- a/src/environment.ts
++++ b/src/environment.ts
+@@ -70,7 +70,7 @@ function setField(root: Branch, field: Field, name: string, value: string): void
+   branch[field.path[field.path.length - 1]] = coerce(name, value, field);
+ }
+ 
+-export function environmentPatch(env: Env, knownRoutes: readonly string[]): ConfigPatch {
++export function environmentPatch(env: Env): ConfigPatch {
+   const global: Branch = {};
+   const routePatches = new Map<string, Branch>();
+   for (const [name, value] of Object.entries(env)) {
+@@ -86,15 +86,15 @@ export function environmentPatch(env: Env, knownRoutes: readonly string[]): Conf
+     if (routeMatch === null) continue;
+     const id = routeMatch[1].toLowerCase();
+     const routeField = routeFields.get(routeMatch[2]);
+-    if (routeField === undefined || !knownRoutes.includes(id)) continue;
+-    const entry: Branch = { id };
++    if (routeField === undefined) continue;
++    const entry = routePatches.get(id) ?? { id };
+     setField(entry, routeField, name, value);
+     routePatches.set(id, entry);
+   }
+ 
+   const input: Record<string, unknown> = global;
+   if (routePatches.size > 0) {
+-    input.routes = [...routePatches.values()];
++    input.routes = [...routePatches.keys()].sort().map((id) => routePatches.get(id)!);
+   }
+   return parsePatch(input, "environment");
+ }
+diff --git a/src/index.ts b/src/index.ts
+index ddd48ac..4901e4c 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -21,14 +21,13 @@ function readPatch(path: string): ConfigPatch {
+ 
+ export function loadConfig(options: LoadOptions = {}): Config {
+   const { files = [], env = process.env, overrides } = options;
+-  let fromFiles: ConfigPatch = {};
++  // A clear or removal must act on every preceding layer, including defaults.
++  let result = defaults();
+   for (const path of files) {
+-    fromFiles = mergeLayers(fromFiles, readPatch(path));
++    result = mergeLayers(result, readPatch(path));
+   }
+ 
+-  let result = mergeLayers(defaults(), fromFiles);
+-  const knownRoutes = result.routes.map((route) => route.id);
+-  result = mergeLayers(result, environmentPatch(env, knownRoutes));
++  result = mergeLayers(result, environmentPatch(env));
+   if (overrides !== undefined) {
+     result = mergeLayers(result, parsePatch(overrides, "overrides"));
+   }
+diff --git a/src/merge.ts b/src/merge.ts
+index da6f881..a86c106 100644
+--- a/src/merge.ts
++++ b/src/merge.ts
+@@ -1,17 +1,15 @@
+ import { defaultAuth, newRoute } from "./defaults.ts";
+-import type { Config, ConfigPatch, Delivery, Listener, Route, RoutePatch } from "./model.ts";
++import type {
++  Config,
++  ConfigPatch,
++  DeliveryRetry,
++  Route,
++  RoutePatch,
++  RouteUpdate,
++  SettingsWithDefaults,
++} from "./model.ts";
+ import { ConfigError } from "./parse.ts";
+ 
+-// Root settings are complete once the built-in configuration is present.
+-// Routes can still be incomplete until all of the layer operations have run.
+-export interface SettingsWithDefaults extends ConfigPatch {
+-  listener: Listener;
+-  delivery: Delivery;
+-  routes: RoutePatch[];
+-}
+-
+-type RouteUpdate = Exclude<RoutePatch, { remove: true }>;
+-
+ function mergeHeaders(
+   base: Record<string, string | null>,
+   patch: Record<string, string | null>,
+@@ -31,7 +29,7 @@ function mergeRoute(base: RouteUpdate, patch: RouteUpdate): RouteUpdate {
+   if (patch.headers !== undefined) {
+     result.headers = mergeHeaders(base.headers ?? {}, patch.headers);
+   }
+-  if (patch.retry !== undefined) {
++  if (patch.retry !== undefined && patch.retry !== null) {
+     result.retry = { ...base.retry, ...patch.retry };
+   }
+   if (patch.auth !== undefined && patch.auth !== null) {
+@@ -40,31 +38,23 @@ function mergeRoute(base: RouteUpdate, patch: RouteUpdate): RouteUpdate {
+   return result;
+ }
+ 
+-function mergeRoutes(base: RoutePatch[] | undefined, patch: RoutePatch[]): RoutePatch[] {
++function mergeRoutes(base: RouteUpdate[], patch: RoutePatch[]): RouteUpdate[] {
+   if (patch.length === 0) return [];
+ 
+-  const result = [...(base ?? [])];
+-  const positions = new Map(result.map((route, index) => [route.id, index]));
++  // Map updates retain position. Deleting a route also drops all of its
++  // settings, so any later insertion with that ID starts fresh at the end.
++  const routes = new Map(base.map((entry) => [entry.id, entry]));
+   for (const entry of patch) {
+-    const position = positions.get(entry.id);
+     if (entry.remove === true) {
+-      if (position !== undefined) result.splice(position, 1);
+-      continue;
+-    }
+-
+-    if (position === undefined) {
+-      result.push(mergeRoute({ id: entry.id }, entry));
++      routes.delete(entry.id);
+     } else {
+-      const existing = result[position];
+-      result[position] = existing.remove === true ? entry : mergeRoute(existing, entry);
++      routes.set(entry.id, mergeRoute(routes.get(entry.id) ?? { id: entry.id }, entry));
+     }
+   }
+-  return result;
++  return [...routes.values()];
+ }
+ 
+-export function mergeLayers(base: SettingsWithDefaults, patch: ConfigPatch): SettingsWithDefaults;
+-export function mergeLayers(base: ConfigPatch, patch: ConfigPatch): ConfigPatch;
+-export function mergeLayers(base: ConfigPatch, patch: ConfigPatch): ConfigPatch {
++export function mergeLayers(base: SettingsWithDefaults, patch: ConfigPatch): SettingsWithDefaults {
+   const result = { ...base };
+   if (patch.listener !== undefined) {
+     result.listener = { ...base.listener, ...patch.listener };
+@@ -73,7 +63,7 @@ export function mergeLayers(base: ConfigPatch, patch: ConfigPatch): ConfigPatch
+     result.delivery = {
+       ...base.delivery,
+       ...patch.delivery,
+-      retry: { ...base.delivery?.retry, ...patch.delivery.retry },
++      retry: { ...base.delivery.retry, ...patch.delivery.retry },
+     };
+   }
+   if (patch.routes !== undefined) {
+@@ -82,8 +72,8 @@ export function mergeLayers(base: ConfigPatch, patch: ConfigPatch): ConfigPatch
+   return result;
+ }
+ 
+-function completeRoute(route: RoutePatch): Route {
+-  if (route.remove === true || route.target === undefined) {
++function completeRoute(route: RouteUpdate, deliveryRetry: DeliveryRetry): Route {
++  if (route.target === undefined) {
+     throw new ConfigError(`routes.${route.id}.target`, "missing route target");
+   }
+   const original = newRoute(route.id);
+@@ -93,7 +83,10 @@ function completeRoute(route: RoutePatch): Route {
+     enabled: route.enabled ?? original.enabled,
+     timeoutMs: route.timeoutMs ?? original.timeoutMs,
+     headers: mergeHeaders(original.headers, route.headers ?? {}),
+-    retry: { ...original.retry, ...route.retry },
++    retry: {
++      attempts: route.retry?.attempts ?? deliveryRetry.attempts,
++      delayMs: route.retry?.delayMs ?? deliveryRetry.minDelayMs,
++    },
+     auth: route.auth == null ? null : { ...defaultAuth(), ...route.auth },
+   };
+ }
+@@ -106,6 +99,6 @@ export function completeConfig(settings: SettingsWithDefaults): Config {
+   return {
+     listener: settings.listener,
+     delivery: settings.delivery,
+-    routes: settings.routes.map(completeRoute),
++    routes: settings.routes.map((route) => completeRoute(route, settings.delivery.retry)),
+   };
+ }
+diff --git a/src/model.ts b/src/model.ts
+index 6ce0bd2..b9fed0b 100644
+--- a/src/model.ts
++++ b/src/model.ts
+@@ -22,6 +22,11 @@ export interface RouteRetry {
+   delayMs: number;
+ }
+ 
++export interface RouteRetryPatch {
++  attempts?: number | null;
++  delayMs?: number | null;
++}
++
+ export interface Auth {
+   header: string;
+   token: string | null;
+@@ -48,13 +53,13 @@ export interface RouteSettingsPatch {
+   enabled?: boolean;
+   timeoutMs?: number;
+   headers?: Record<string, string | null>;
+-  retry?: Partial<RouteRetry>;
++  retry?: RouteRetryPatch | null;
+   auth?: Partial<Auth> | null;
+ }
+ 
+-export type RoutePatch =
+-  | ({ id: string; remove?: never } & RouteSettingsPatch)
+-  | { id: string; remove: true };
++export type RouteUpdate = { id: string; remove?: never } & RouteSettingsPatch;
++
++export type RoutePatch = RouteUpdate | { id: string; remove: true };
+ 
+ export interface ConfigPatch {
+   listener?: Partial<Listener>;
+@@ -62,9 +67,13 @@ export interface ConfigPatch {
+   routes?: RoutePatch[];
+ }
+ 
+-// The resolver carries incomplete routes between layers. Only the completed
+-// configuration is exposed to workers.
+-export type PendingRoute = Omit<Route, "target"> & { target?: string };
++// Between layers, root settings are complete while routes can still lack a
++// target and can inherit retry values from the eventual delivery settings.
++export interface SettingsWithDefaults {
++  listener: Listener;
++  delivery: Delivery;
++  routes: RouteUpdate[];
++}
+ 
+ export interface LoadOptions {
+   files?: readonly string[];
+diff --git a/src/parse.ts b/src/parse.ts
+index e95062e..a9df2c2 100644
+--- a/src/parse.ts
++++ b/src/parse.ts
+@@ -3,7 +3,7 @@ import type {
+   ConfigPatch,
+   DeliveryRetry,
+   RoutePatch,
+-  RouteRetry,
++  RouteRetryPatch,
+   RouteSettingsPatch,
+ } from "./model.ts";
+ 
+@@ -144,15 +144,16 @@ function parseDelivery(value: unknown, path: string): NonNullable<ConfigPatch["d
+   return result;
+ }
+ 
+-function parseRouteRetry(value: unknown, path: string): Partial<RouteRetry> {
++function parseRouteRetry(value: unknown, path: string): RouteRetryPatch | null {
++  if (value === null) return null;
+   const input = fields(value, path);
+-  const result: Partial<RouteRetry> = {};
++  const result: RouteRetryPatch = {};
+   only(input, path, ["attempts", "delayMs"]);
+   if (Object.hasOwn(input, "attempts")) {
+-    result.attempts = integer(input.attempts, 0, 10, `${path}.attempts`);
++    result.attempts = input.attempts === null ? null : integer(input.attempts, 0, 10, `${path}.attempts`);
+   }
+   if (Object.hasOwn(input, "delayMs")) {
+-    result.delayMs = integer(input.delayMs, 0, 60000, `${path}.delayMs`);
++    result.delayMs = input.delayMs === null ? null : integer(input.delayMs, 0, 60000, `${path}.delayMs`);
+   }
+   return result;
+ }
+diff --git a/test/route-layers.test.ts b/test/route-layers.test.ts
+new file mode 100644
+index 0000000..cdcf386
+--- /dev/null
++++ b/test/route-layers.test.ts
+@@ -0,0 +1,27 @@
++import assert from "node:assert/strict";
++import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++import { loadConfig } from "../src/index.ts";
++
++test("rebuilding a cleared route list keeps the old routes cleared", (t) => {
++  const directory = mkdtempSync(join(tmpdir(), "relaybox-config-"));
++  t.after(() => rmSync(directory, { recursive: true }));
++  const clear = join(directory, "clear.json");
++  const site = join(directory, "site.json");
++  writeFileSync(clear, JSON.stringify({ routes: [] }));
++  writeFileSync(site, JSON.stringify({
++    routes: [{ id: "site", target: "https://site.example.org/events" }],
++  }));
++
++  const config = loadConfig({
++    files: [clear, site],
++    env: {
++      RELAY_ROUTES__SITE__RETRY__ATTEMPTS: "0",
++      RELAY_ROUTES__SITE__RETRY__DELAY_MS: "1000",
++    },
++  });
++  assert.deepEqual(config.routes.map(({ id }) => id), ["site"]);
++  assert.deepEqual(config.routes[0].retry, { attempts: 0, delayMs: 1000 });
++});

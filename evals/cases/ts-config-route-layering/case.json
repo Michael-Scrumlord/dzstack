@@ -1,0 +1,12 @@
+{
+  "title": "Preserve effective route settings across configuration layers",
+  "kind": "bug-fix",
+  "tags": [
+    "typescript",
+    "bug-fix",
+    "heldout",
+    "heldout-hard"
+  ],
+  "max_turns": 30,
+  "timeout_s": 1800
+}

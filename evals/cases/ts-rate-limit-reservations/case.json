@@ -1,0 +1,12 @@
+{
+  "title": "Repair accounting in a two-scope API rate limiter",
+  "kind": "bug-fix",
+  "tags": [
+    "typescript",
+    "bug-fix",
+    "heldout",
+    "heldout-hard"
+  ],
+  "max_turns": 30,
+  "timeout_s": 1800
+}

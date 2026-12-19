@@ -1,0 +1,12 @@
+{
+  "title": "Keep independent line edits separate in Lineweave",
+  "kind": "bug-fix",
+  "tags": [
+    "python",
+    "bug-fix",
+    "heldout",
+    "heldout-hard"
+  ],
+  "max_turns": 30,
+  "timeout_s": 1800
+}

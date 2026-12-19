@@ -1,0 +1,12 @@
+{
+  "title": "Keep batch lookup and cache maintenance proportional to the work",
+  "kind": "perf",
+  "tags": [
+    "typescript",
+    "perf",
+    "heldout",
+    "heldout-hard"
+  ],
+  "max_turns": 30,
+  "timeout_s": 1800
+}

@@ -1,0 +1,15 @@
+{
+  "title": "Review atomic press booking moves",
+  "kind": "review",
+  "tags": [
+    "typescript",
+    "review",
+    "heldout",
+    "heldout-hard"
+  ],
+  "max_turns": 30,
+  "timeout_s": 900,
+  "judge_files": [
+    "REVIEW.md"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "title": "Stock balances drift after partial shipments and hold renewals",
+  "kind": "bug-fix",
+  "tags": [
+    "python",
+    "bug-fix",
+    "heldout",
+    "heldout-hard"
+  ],
+  "max_turns": 30,
+  "timeout_s": 1800
+}

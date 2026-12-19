@@ -1,0 +1,224 @@
+diff --git a/stockroom/allocation.py b/stockroom/allocation.py
+index 9acff4f..b48e367 100644
+--- a/stockroom/allocation.py
++++ b/stockroom/allocation.py
+@@ -23,20 +23,6 @@ def plan(
+     raise InsufficientStock(f"insufficient stock for {quantity} units")
+ 
+ 
+-def unshipped_tail(
+-    allocations: tuple[Allocation, ...], shipped: int
+-) -> tuple[Allocation, ...]:
+-    """Find the remaining split using the fulfillment cursor."""
+-    remaining: list[Allocation] = []
+-    for allocation in allocations:
+-        skipped = min(shipped, allocation.quantity)
+-        shipped -= skipped
+-        count = allocation.quantity - skipped
+-        if count:
+-            remaining.append(Allocation(allocation.warehouse, count))
+-    return tuple(remaining)
+-
+-
+ def encode(allocations: tuple[Allocation, ...]) -> list[dict]:
+     return [
+         {"warehouse": row.warehouse, "quantity": row.quantity} for row in allocations
+diff --git a/stockroom/deadlines.py b/stockroom/deadlines.py
+index b1b0f4a..1dbcbdd 100644
+--- a/stockroom/deadlines.py
++++ b/stockroom/deadlines.py
+@@ -1,30 +1,38 @@
+-"""Due-time index for active customer references.
++"""Due-time index for active reservation IDs."""
+ 
+-The stock ledger owns the reservation records. The index supplies references
+-to their caller in due-time order without walking the full stock ledger.
+-"""
+-
+-from collections.abc import Iterator
+-from heapq import heappop, heappush
+-
+-
+-Reference = tuple[str, str]
++from heapq import heapify, heappop, heappush
+ 
+ 
+ class Deadlines:
+     def __init__(self) -> None:
+-        self._heap: list[tuple[int, Reference]] = []
+-        self._pending: set[Reference] = set()
++        self._heap: list[tuple[int, int]] = []
++        self._scheduled: dict[int, int] = {}
++
++    def schedule(self, hold_id: int, deadline: int) -> None:
++        if self._scheduled.get(hold_id) == deadline:
++            return
++        self._scheduled[hold_id] = deadline
++        heappush(self._heap, (deadline, hold_id))
++        self._compact()
+ 
+-    def schedule(self, key: Reference, deadline: int) -> None:
+-        # Keep one wake-up per customer reference so repeated updates cannot
+-        # grow the queue before the desk next processes due reservations.
+-        if key not in self._pending:
+-            self._pending.add(key)
+-            heappush(self._heap, (deadline, key))
++    def discard(self, hold_id: int) -> None:
++        self._scheduled.pop(hold_id, None)
++        self._compact()
+ 
+-    def due(self, now: int) -> Iterator[Reference]:
++    def next_due(self, now: int) -> int | None:
+         while self._heap and self._heap[0][0] <= now:
+-            _, key = heappop(self._heap)
+-            self._pending.remove(key)
+-            yield key
++            deadline, hold_id = self._heap[0]
++            if self._scheduled.get(hold_id) == deadline:
++                # The caller removes this deadline when it applies the closure.
++                # Keep it scheduled if appending the closure raises.
++                return hold_id
++            heappop(self._heap)
++        return None
++
++    def _compact(self) -> None:
++        # Renewals and early closures can leave stale heap entries behind.
++        if len(self._heap) > 2 * len(self._scheduled) + 32:
++            self._heap = [
++                (deadline, hold_id) for hold_id, deadline in self._scheduled.items()
++            ]
++            heapify(self._heap)
+diff --git a/stockroom/inventory.py b/stockroom/inventory.py
+index 6118373..baac4f5 100644
+--- a/stockroom/inventory.py
++++ b/stockroom/inventory.py
+@@ -114,11 +114,9 @@ class Inventory:
+ 
+     def expire(self, *, now: int) -> tuple[int, ...]:
+         expired = []
+-        for key in self._deadlines.due(now):
+-            hold = self._ledger.active(key)
+-            if hold is not None:
+-                self._record({"type": "closed", "id": hold.id, "reason": "expired"})
+-                expired.append(hold.id)
++        while (hold_id := self._deadlines.next_due(now)) is not None:
++            self._record({"type": "closed", "id": hold_id, "reason": "expired"})
++            expired.append(hold_id)
+         return tuple(expired)
+ 
+     def reservation(self, hold_id: int, *, now: int) -> Reservation:
+@@ -148,15 +146,20 @@ class Inventory:
+             self._ledger.receive(entry["sku"], entry["warehouse"], entry["quantity"])
+         elif kind == "reserved":
+             hold = self._ledger.open(entry)
+-            self._deadlines.schedule(hold.key, hold.expires_at)
++            self._deadlines.schedule(hold.id, hold.expires_at)
+         elif kind == "shipped":
+-            self._ledger.ship(self._ledger.hold(entry["id"]), decode(entry["allocations"]))
++            hold = self._ledger.hold(entry["id"])
++            self._ledger.ship(hold, decode(entry["allocations"]))
++            if hold.status == "shipped":
++                self._deadlines.discard(hold.id)
+         elif kind == "renewed":
+             hold = self._ledger.hold(entry["id"])
+             hold.expires_at = entry["expires_at"]
+-            self._deadlines.schedule(hold.key, hold.expires_at)
++            self._deadlines.schedule(hold.id, hold.expires_at)
+         elif kind == "closed":
+-            self._ledger.close(self._ledger.hold(entry["id"]), entry["reason"])
++            hold = self._ledger.hold(entry["id"])
++            self._ledger.close(hold, entry["reason"])
++            self._deadlines.discard(hold.id)
+         else:
+             raise CorruptJournal(f"unknown entry type {kind!r}")
+ 
+diff --git a/stockroom/ledger.py b/stockroom/ledger.py
+index 05e4b21..5e3796e 100644
+--- a/stockroom/ledger.py
++++ b/stockroom/ledger.py
+@@ -1,12 +1,14 @@
+ """Materialized stock counts and reservation state rebuilt from journal entries."""
+ 
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ 
+-from .allocation import decode, unshipped_tail
+-from .deadlines import Reference
++from .allocation import decode
+ from .models import Allocation, HoldStatus, Reservation, StockLevel, UnknownHold
+ 
+ 
++Reference = tuple[str, str]
++
++
+ @dataclass
+ class _Bin:
+     on_hand: int = 0
+@@ -23,8 +25,16 @@ class Hold:
+     reference: str
+     expires_at: int
+     allocations: tuple[Allocation, ...]
+-    shipped: int = 0
+     status: HoldStatus = "active"
++    _shipped_by_warehouse: dict[str, int] = field(default_factory=dict, init=False)
++
++    @property
++    def shipped(self) -> int:
++        return sum(self._shipped_by_warehouse.values())
++
++    def record_shipment(self, row: Allocation) -> None:
++        previous = self._shipped_by_warehouse.get(row.warehouse, 0)
++        self._shipped_by_warehouse[row.warehouse] = previous + row.quantity
+ 
+     @property
+     def key(self) -> Reference:
+@@ -33,7 +43,12 @@ class Hold:
+     def remaining(self) -> tuple[Allocation, ...]:
+         if self.status != "active":
+             return ()
+-        return unshipped_tail(self.allocations, self.shipped)
++        remaining = []
++        for row in self.allocations:
++            count = row.quantity - self._shipped_by_warehouse.get(row.warehouse, 0)
++            if count:
++                remaining.append(Allocation(row.warehouse, count))
++        return tuple(remaining)
+ 
+     def snapshot(self) -> Reservation:
+         return Reservation(
+@@ -95,7 +110,7 @@ class Ledger:
+             bin_ = self._bin(hold.sku, row.warehouse)
+             bin_.held -= row.quantity
+             bin_.on_hand -= row.quantity
+-            hold.shipped += row.quantity
++            hold.record_shipment(row)
+         if not hold.remaining():
+             self._finish(hold, "shipped")
+ 
+diff --git a/tests/test_routing.py b/tests/test_routing.py
+index 0b5325e..892f905 100644
+--- a/tests/test_routing.py
++++ b/tests/test_routing.py
+@@ -34,3 +34,22 @@ def test_catalog_warehouse_without_sku_receipt_is_visible():
+         "main": StockLevel(3, 0, 3),
+         "overflow": StockLevel(0, 0, 0),
+     }
++
++
++def test_renewed_hold_releases_unshipped_units_at_its_new_deadline():
++    stock = Inventory([Warehouse("main", 1), Warehouse("overflow", 2)])
++    stock.receive("lid", "main", 5, now=0)
++    stock.receive("lid", "overflow", 5, now=0)
++    hold = stock.reserve("lid", "desk-1", 8, expires_at=7, now=1)
++
++    stock.ship(hold.id, 2, warehouse="overflow", now=2)
++    stock.renew(hold.id, expires_at=10, now=3)
++
++    assert stock.availability("lid", now=7) == {
++        "main": StockLevel(5, 5, 0),
++        "overflow": StockLevel(3, 1, 2),
++    }
++    assert stock.availability("lid", now=10) == {
++        "main": StockLevel(5, 0, 5),
++        "overflow": StockLevel(3, 0, 3),
++    }

@@ -1,0 +1,299 @@
+diff --git a/accessdesk/collection.py b/accessdesk/collection.py
+index 02075db..19b3190 100644
+--- a/accessdesk/collection.py
++++ b/accessdesk/collection.py
+@@ -1,21 +1,13 @@
+ """Filter a document listing using one snapshot and a request-local cache."""
+ 
+ from collections.abc import Iterable
+-from dataclasses import dataclass
+ 
+-from .model import Rule
+-from .paths import ResourcePath, covers, resource_entries
++from .evaluation import Candidate, candidates, is_allowed
++from .paths import ResourcePath, resource_entries
+ from .policy import Policy
+ from .prefix import PrefixIndex
+ 
+ 
+-@dataclass(frozen=True, slots=True)
+-class _PreparedRule:
+-    rule: Rule
+-    depth: int
+-    exact: bool
+-
+-
+ def allowed_resources(
+     policy: Policy,
+     subject: str,
+@@ -24,56 +16,15 @@ def allowed_resources(
+ ) -> list[str]:
+     # The input may be a generator that calls back into the service. Prepare
+     # against the supplied snapshot and use it for the entire iteration.
+-    index = _prepare(policy, subject, action)
++    index: PrefixIndex[Candidate] = PrefixIndex()
++    for candidate in candidates(policy, subject, action):
++        index.add(candidate.scope, candidate)
++
+     decisions: dict[ResourcePath, bool] = {}
+     allowed: list[str] = []
+     for original, resource in resource_entries(resources):
+         if resource not in decisions:
+-            decisions[resource] = _is_allowed(index, resource)
++            decisions[resource] = is_allowed(index.on_path(resource))
+         if decisions[resource]:
+             allowed.append(original)
+     return allowed
+-
+-
+-def _prepare(
+-    policy: Policy, subject: str, action: str
+-) -> PrefixIndex[_PreparedRule]:
+-    index: PrefixIndex[_PreparedRule] = PrefixIndex()
+-    for binding in policy.bindings_for(subject):
+-        for rule in policy.rules_for(binding):
+-            if rule.action != action and rule.action != "*":
+-                continue
+-
+-            # Index at the intersection of the two scopes. Disjoint scopes
+-            # have no possible request and should never enter the index.
+-            if covers(binding.scope, rule.scope):
+-                scope = rule.scope
+-            elif covers(rule.scope, binding.scope):
+-                scope = binding.scope
+-            else:
+-                continue
+-
+-            index.add(scope, _PreparedRule(rule, len(scope), rule.action == action))
+-    return index
+-
+-
+-def _is_allowed(
+-    index: PrefixIndex[_PreparedRule],
+-    resource: ResourcePath,
+-) -> bool:
+-    winner: Rule | None = None
+-    priority: tuple[int, int, int, int, str] | None = None
+-    for candidate in index.on_path(resource):
+-        rule = candidate.rule
+-        candidate_priority = (
+-            -int(rule.terminal),
+-            -candidate.depth,
+-            -int(candidate.exact),
+-            -int(rule.effect == "deny"),
+-            rule.id,
+-        )
+-        if priority is None or candidate_priority < priority:
+-            priority = candidate_priority
+-            winner = rule
+-
+-    return winner is not None and winner.effect == "allow"
+diff --git a/accessdesk/evaluation.py b/accessdesk/evaluation.py
+new file mode 100644
+index 0000000..e8e13db
+--- /dev/null
++++ b/accessdesk/evaluation.py
+@@ -0,0 +1,72 @@
++"""Project matching rules onto effective scopes and rank the candidates."""
++
++from collections.abc import Iterable, Iterator
++from dataclasses import dataclass
++
++from .model import Rule
++from .paths import ResourcePath, covers
++from .policy import Policy
++
++
++@dataclass(frozen=True, slots=True)
++class Candidate:
++    rule: Rule
++    scope: ResourcePath
++    exact_action: bool
++
++    def priority(self) -> tuple[int, int, int, int, str]:
++        return (
++            -int(self.rule.terminal),
++            -len(self.scope),
++            -int(self.exact_action),
++            -int(self.rule.effect == "deny"),
++            self.rule.id,
++        )
++
++    @property
++    def allowed(self) -> bool:
++        return self.rule.effect == "allow"
++
++
++def candidates(
++    policy: Policy,
++    subject: str,
++    action: str,
++    resource: ResourcePath | None = None,
++) -> Iterator[Candidate]:
++    """Build action-eligible candidates for a path or for a batch index."""
++    for binding in policy.bindings_for(subject):
++        if resource is not None and not covers(binding.scope, resource):
++            continue
++        for rule in policy.rules_for(binding):
++            if rule.action != action and rule.action != "*":
++                continue
++
++            # A request must be under both scopes. Their intersection is the
++            # deeper scope when comparable, and empty otherwise.
++            scope = _intersection(binding.scope, rule.scope)
++            if scope is None or (resource is not None and not covers(scope, resource)):
++                continue
++            yield Candidate(rule, scope, rule.action == action)
++
++
++def _intersection(first: ResourcePath, second: ResourcePath) -> ResourcePath | None:
++    if covers(first, second):
++        return second
++    if covers(second, first):
++        return first
++    return None
++
++
++def is_allowed(matches: Iterable[Candidate]) -> bool:
++    winner = min(matches, key=Candidate.priority, default=None)
++    return winner is not None and winner.allowed
++
++
++def ordered_matches(matches: Iterable[Candidate]) -> list[Candidate]:
++    best_by_id: dict[str, Candidate] = {}
++    for match in matches:
++        previous = best_by_id.get(match.rule.id)
++        if previous is None or match.priority() < previous.priority():
++            best_by_id[match.rule.id] = match
++    return sorted(best_by_id.values(), key=Candidate.priority)
+diff --git a/accessdesk/explain.py b/accessdesk/explain.py
+index fcf52d2..3fee8fb 100644
+--- a/accessdesk/explain.py
++++ b/accessdesk/explain.py
+@@ -1,7 +1,8 @@
+ """Build the explanation shown in the workspace administration UI."""
+ 
+-from .model import Decision, Match, Rule
+-from .paths import ResourcePath, covers, path_text
++from .evaluation import candidates, ordered_matches
++from .model import Decision, Match
++from .paths import ResourcePath, path_text
+ from .policy import Policy
+ 
+ 
+@@ -11,34 +12,19 @@ def explain_request(
+     action: str,
+     resource: ResourcePath,
+ ) -> Decision:
+-    # Keep only the most specific occurrence of each rule, including losers.
+-    occurrences: dict[str, tuple[Rule, ResourcePath]] = {}
+-    for binding in policy.bindings_for(subject):
+-        if not covers(binding.scope, resource):
+-            continue
+-        for rule in policy.rules_for(binding):
+-            if rule.action not in ("*", action) or not covers(rule.scope, resource):
+-                continue
+-            scope = binding.scope if len(binding.scope) > len(rule.scope) else rule.scope
+-            previous = occurrences.get(rule.id)
+-            if previous is None or len(scope) > len(previous[1]):
+-                occurrences[rule.id] = (rule, scope)
++    ordered = ordered_matches(candidates(policy, subject, action, resource))
++    if not ordered:
++        return Decision(False, None, ())
+ 
+-    ordered = sorted(
+-        occurrences.values(),
+-        key=lambda entry: (
+-            -int(entry[0].terminal),
+-            -len(entry[1]),
+-            -int(entry[0].action == action),
+-            -int(entry[0].effect == "deny"),
+-            entry[0].id,
+-        ),
+-    )
+     matches = tuple(
+-        Match(rule.id, rule.effect, path_text(scope), rule.action, rule.terminal)
+-        for rule, scope in ordered
++        Match(
++            match.rule.id,
++            match.rule.effect,
++            path_text(match.scope),
++            match.rule.action,
++            match.rule.terminal,
++        )
++        for match in ordered
+     )
+-    if not matches:
+-        return Decision(False, None, ())
+-    first = matches[0]
+-    return Decision(first.effect == "allow", first.rule_id, matches)
++    winner = ordered[0]
++    return Decision(winner.allowed, winner.rule.id, matches)
+diff --git a/accessdesk/gate.py b/accessdesk/gate.py
+deleted file mode 100644
+index accd183..0000000
+--- a/accessdesk/gate.py
++++ /dev/null
+@@ -1,39 +0,0 @@
+-"""Fast single-resource path for the document endpoints."""
+-
+-from .model import Rule
+-from .paths import ResourcePath, covers
+-from .policy import Policy
+-
+-
+-def evaluate_gate(
+-    policy: Policy,
+-    subject: str,
+-    action: str,
+-    resource: ResourcePath,
+-) -> bool:
+-    winner: Rule | None = None
+-    best: tuple[bool, int, bool, bool] | None = None
+-    for binding in policy.bindings_for(subject):
+-        if not covers(binding.scope, resource):
+-            continue
+-        for rule in policy.rules_for(binding):
+-            if rule.action != action and rule.action != "*":
+-                continue
+-            if not covers(rule.scope, resource):
+-                continue
+-            # The binding can make an inherited rule more specific. Compare
+-            # the score for this occurrence, even if its ID has appeared before.
+-            score = (
+-                rule.terminal,
+-                max(len(binding.scope), len(rule.scope)),
+-                rule.action == action,
+-                rule.effect == "deny",
+-            )
+-            if best is None or score > best:
+-                best, winner = score, rule
+-            elif score == best and winner is not None and rule.id < winner.id:
+-                winner = rule
+-
+-    if winner is None:
+-        return False
+-    return winner.effect == "allow"
+diff --git a/accessdesk/service.py b/accessdesk/service.py
+index 8390c57..9a5142f 100644
+--- a/accessdesk/service.py
++++ b/accessdesk/service.py
+@@ -4,8 +4,8 @@ from collections.abc import Iterable, Mapping
+ 
+ from .cache import DecisionCache, RequestKey
+ from .collection import allowed_resources
++from .evaluation import candidates, is_allowed
+ from .explain import explain_request
+-from .gate import evaluate_gate
+ from .model import CacheInfo, Decision
+ from .paths import parse_path, request_identity
+ from .policy import load_policy
+@@ -31,7 +31,7 @@ class AccessDesk:
+         if cached is not None:
+             return cached
+ 
+-        allowed = evaluate_gate(self._policy, subject, action, path)
++        allowed = is_allowed(candidates(self._policy, subject, action, path))
+         self._cache.remember(key, allowed)
+         return allowed
+ 

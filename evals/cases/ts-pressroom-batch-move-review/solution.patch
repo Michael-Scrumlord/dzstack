@@ -1,0 +1,17 @@
+diff --git a/REVIEW.md b/REVIEW.md
+new file mode 100644
+index 0000000..5a201ed
+--- /dev/null
++++ b/REVIEW.md
+@@ -0,0 +1,11 @@
++# Pressroom bulk move review
++
++1. **High · Bulk moves can commit a plan based on an older schedule** (`src/board.ts:64`, `src/repository.ts:22`). `moveBatch` reads and plans before it joins the writer queue. Hold a booking for press B at minutes 500–530 at its save, then submit a move of another job to press B at 510. The batch reads the old snapshot and finds a free slot. Once the first save finishes, the repository reloads the board but applies the prepared update without checking it against that board. Both requests can succeed and leave overlapping jobs. Plan from the snapshot supplied to the queued write callback.
++
++2. **High · Reading a valid version 1 file drops implicit cleanup** (`src/snapshot.ts:20`, `src/snapshot.ts:34`). `legacyRow` forwards missing cleanup to the compact row decoder, whose default is zero. A legacy job starting at 100 with a 30-minute run and omitted cleanup should occupy its press until 145. The new reader allows a booking at 135 and can persist the shortened interval when it next saves. Apply the 15-minute version 1 default during conversion and preserve explicit zero.
++
++3. **High · Jobs in one batch can overlap during cleanup** (`src/occupancy.ts:46`). The incoming sweep compares the next start with the previous run end. Move two jobs onto one press at 500 and 525, with the first job running for 20 minutes and needing 15 minutes of cleanup. The sweep compares 525 with 520 and accepts it, although the press is busy until 535. Use the full occupied interval in the incoming sweep.
++
++4. **Medium · An unchanged entry can bypass its revision check** (`src/moves.ts:40`). The branch for an unchanged press and start returns before `requireRevision`. Move a ticket from minute 100 to 110 to make it revision 2, then submit a batch with that ticket at its current placement using revision 1 and a valid move for a second ticket. The second ticket moves even though the stale member should reject the entire batch. Check each revision before the unchanged-placement branch. The shared planner exposes the same issue to single moves.
++
++Removing the selected IDs from the stationary index allows exchanges of old slots. The separate incoming sweep is where their final intervals must be compared. Sorting rows by ID when saving is safe because list still sorts by start and then ID. The handled queue tail keeps later writes usable, while callers receive the original operation promise and see its rejection.

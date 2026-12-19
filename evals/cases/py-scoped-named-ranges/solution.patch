@@ -1,0 +1,251 @@
+diff --git a/sheetcalc/snapshot.py b/sheetcalc/snapshot.py
+index 807d40f..2d12676 100644
+--- a/sheetcalc/snapshot.py
++++ b/sheetcalc/snapshot.py
+@@ -1,11 +1,17 @@
+ """JSON-compatible snapshots. Computed values are rebuilt on demand."""
+ 
+ 
+-def dump(sheets, raw):
++def dump(sheets, raw, names):
+     cells = {}
+     for cell, value in sorted(raw.items()):
+         cells[cell.label()] = value
+-    return {"sheets": list(sheets), "cells": cells}
++    snapshot = {"sheets": list(sheets), "cells": cells}
++    if names:
++        snapshot["names"] = [
++            {"sheet": scope, "name": name, "target": names[scope, name].label()}
++            for scope, name in sorted(names, key=lambda entry: (entry[0] or "", entry[1]))
++        ]
++    return snapshot
+ 
+ 
+ def load(workbook_class, snapshot):
+@@ -16,6 +22,13 @@ def load(workbook_class, snapshot):
+     if not isinstance(sheets, list) or not isinstance(cells, dict):
+         raise ValueError("expected a worksheet list and cell mapping")
+     book = workbook_class(sheets)
++    names = snapshot.get("names", [])
++    if not isinstance(names, list):
++        raise ValueError("expected a list of name definitions")
++    for entry in names:
++        if not isinstance(entry, dict):
++            raise ValueError("expected a name definition")
++        book.define_name(entry.get("name"), entry.get("target"), sheet=entry.get("sheet"))
+     for address, value in cells.items():
+         if not isinstance(address, str):
+             raise ValueError("expected a qualified cell address")
+diff --git a/sheetcalc/syntax.py b/sheetcalc/syntax.py
+index 842da0b..98467b7 100644
+--- a/sheetcalc/syntax.py
++++ b/sheetcalc/syntax.py
+@@ -20,6 +20,11 @@ class Reference:
+     end: str | None = None
+ 
+ 
++@dataclass(frozen=True)
++class Name:
++    key: str
++
++
+ @dataclass(frozen=True)
+ class Unary:
+     operator: str
+@@ -51,6 +56,8 @@ _TOKENS = re.compile(
+     r'|(?P<word>[A-Za-z_][A-Za-z0-9_]*)|(?P<symbol><=|>=|<>|[+*/(),:!<>=-])'
+ )
+ _CELL_SHAPE = re.compile(r"[A-Za-z]+[0-9]+\Z")
++_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
++_BOOLEANS = {"TRUE": True, "FALSE": False}
+ _PRECEDENCE = {"=": 1, "<>": 1, "<": 1, ">": 1, "<=": 1, ">=": 1,
+                "+": 2, "-": 2, "*": 3, "/": 3}
+ 
+@@ -133,8 +140,9 @@ class Parser:
+                 return self.call(word)
+             if _CELL_SHAPE.fullmatch(word):
+                 return self.reference(None, word)
+-            if word.upper() in ("TRUE", "FALSE"):
+-                return Literal(word.upper() == "TRUE")
++            if word.upper() in _BOOLEANS:
++                return Literal(_BOOLEANS[word.upper()])
++            return Name(word.lower())
+         raise ParseError("expected an expression")
+ 
+     def expression(self, minimum=1):
+@@ -157,9 +165,29 @@ def parse(source):
+     return expression
+ 
+ 
++def name_key(name):
++    if (not isinstance(name, str) or not _NAME.fullmatch(name)
++            or _CELL_SHAPE.fullmatch(name) or name.upper() in _BOOLEANS):
++        raise ValueError("invalid name")
++    return name.lower()
++
++
++def parse_target(source):
++    if not isinstance(source, str):
++        raise ValueError("expected a qualified reference")
++    parser = Parser(source)
++    if parser.current.kind not in ("word", "sheet"):
++        raise ValueError("expected a qualified reference")
++    target = parser.atom()
++    if (not isinstance(target, Reference) or target.sheet is None
++            or parser.current.kind != "eof"):
++        raise ValueError("expected a qualified reference")
++    return target
++
++
+ def references(expression):
+     """Walk every branch, including branches a lazy function may skip."""
+-    if isinstance(expression, Reference):
++    if isinstance(expression, (Reference, Name)):
+         yield expression
+     elif isinstance(expression, Unary):
+         yield from references(expression.operand)
+diff --git a/sheetcalc/workbook.py b/sheetcalc/workbook.py
+index 605e043..4488e2d 100644
+--- a/sheetcalc/workbook.py
++++ b/sheetcalc/workbook.py
+@@ -1,5 +1,7 @@
+ """The workbook owns formula text, the dependency graph and the value cache."""
+ 
++from collections import defaultdict
++
+ from . import functions, syntax
+ from .address import Rectangle, Sheets
+ from .graph import Dependencies
+@@ -14,6 +16,8 @@ class Workbook:
+         self._values = {}
+         self._graph = Dependencies()
+         self._dirty = set()
++        self._names = {}
++        self._name_users = defaultdict(set)
+ 
+     @property
+     def sheets(self):
+@@ -34,12 +38,19 @@ class Workbook:
+ 
+         # Invalidate the former graph as well. A formula edit can break a cycle.
+         affected = self._graph.downstream((cell,))
++        previous = self._formulas.get(cell)
++        for key in self._used_names(previous):
++            self._name_users[key].remove(cell)
++            if not self._name_users[key]:
++                del self._name_users[key]
+         if isinstance(value, str) and value.startswith("="):
+             try:
+                 expression = syntax.parse(value[1:])
+             except syntax.ParseError:
+                 expression = syntax.Literal(Error.PARSE)
+             self._formulas[cell] = expression
++            for key in self._used_names(expression):
++                self._name_users[key].add(cell)
+             self._graph.replace(cell, self._dependencies(cell, expression))
+         else:
+             self._formulas.pop(cell, None)
+@@ -47,7 +58,61 @@ class Workbook:
+             self._values.pop(cell, None)
+         self._dirty.update(affected | self._graph.downstream((cell,)))
+ 
++    @staticmethod
++    def _used_names(expression):
++        return {
++            node.key for node in syntax.references(expression)
++            if isinstance(node, syntax.Name)
++        }
++
++    def _scope(self, sheet):
++        if sheet is None:
++            return None
++        if not isinstance(sheet, str):
++            raise ValueError("expected a worksheet name")
++        return self._sheets.resolve(sheet)
++
++    def define_name(self, name, target, *, sheet=None):
++        """Bind a bare formula name to a qualified cell or rectangle."""
++        key = syntax.name_key(name)
++        scope = self._scope(sheet)
++        reference = syntax.parse_target(target)
++        address = self._sheets.reference(reference.sheet, reference.start, reference.end)
++        self._update_name(scope, key, address)
++
++    def remove_name(self, name, *, sheet=None):
++        """Remove a name from the given scope, allowing fallback to a shared name."""
++        self._update_name(self._scope(sheet), syntax.name_key(name), None)
++
++    def _binding(self, sheet, key):
++        return self._names.get((sheet, key), self._names.get((None, key), Error.NAME))
++
++    def _update_name(self, scope, key, target):
++        entry = (scope, key)
++        if self._names.get(entry) == target:
++            return
++        previous = {
++            cell: self._binding(cell.sheet, key)
++            for cell in self._name_users.get(key, ())
++            if scope is None or cell.sheet == scope
++        }
++        if target is None:
++            del self._names[entry]
++        else:
++            self._names[entry] = target
++
++        changed = {
++            cell for cell, old in previous.items()
++            if old != self._binding(cell.sheet, key)
++        }
++        self._dirty.update(self._graph.downstream(changed))
++        for cell in changed:
++            self._graph.replace(cell, self._dependencies(cell, self._formulas[cell]))
++        self._dirty.update(self._graph.downstream(changed))
++
+     def _reference(self, origin, reference):
++        if isinstance(reference, syntax.Name):
++            return self._binding(origin.sheet, reference.key)
+         sheet = origin.sheet if reference.sheet is None else reference.sheet
+         try:
+             return self._sheets.reference(sheet, reference.start, reference.end)
+@@ -75,7 +140,7 @@ class Workbook:
+ 
+         if isinstance(expression, syntax.Literal):
+             return expression.value
+-        if isinstance(expression, syntax.Reference):
++        if isinstance(expression, (syntax.Reference, syntax.Name)):
+             target = self._reference(cell, expression)
+             if isinstance(target, Rectangle):
+                 return RangeValue(target, self._read)
+@@ -111,7 +176,7 @@ class Workbook:
+         """Return the raw workbook in the portable snapshot format."""
+         from .snapshot import dump
+ 
+-        return dump(self.sheets, self._raw)
++        return dump(self.sheets, self._raw, self._names)
+ 
+     @classmethod
+     def from_dict(cls, snapshot):
+diff --git a/tests/test_names.py b/tests/test_names.py
+new file mode 100644
+index 0000000..d1cdcd7
+--- /dev/null
++++ b/tests/test_names.py
+@@ -0,0 +1,18 @@
++from sheetcalc import Error, Workbook
++
++
++def test_local_range_rebinds_then_falls_back_without_stale_edges():
++    book = Workbook(["Source", "Report"])
++    book.set("Source!A1", 4)
++    book.set("Source!A2", 6)
++    book.set("Report!C1", "=SUM(Amount)")
++    assert book.get("Report!C1") is Error.NAME
++
++    book.define_name("Amount", "Source!A1:A2")
++    assert book.get("Report!C1") == 10
++    book.define_name("amount", "Source!B1:B2", sheet="Report")
++    assert book.get("Report!C1") == 0
++    book.set("Source!A1", 8)
++    assert book.recalculate() == []
++    book.remove_name("AMOUNT", sheet="report")
++    assert book.get("Report!C1") == 14

@@ -1,0 +1,413 @@
+diff --git a/README.md b/README.md
+index e81c73f..2d3716a 100644
+--- a/README.md
++++ b/README.md
+@@ -24,7 +24,9 @@ router.href('asset', { parts: ['print', 'cover.svg'] }) // '/assets/print/cover.
+ - Segments are case sensitive. A literal is decoded once when it is
+   registered. Percent-encode a literal leading `:` or `*`, or literal
+   `?` or `#` anywhere in a segment. Raw `?` and `#` are reserved syntax.
+-- `:name` captures exactly one segment as a string. `*name` captures the
++- `:name` captures exactly one segment as a string. `:name?` captures a string
++  when present and omits the property when skipped. Multiple optional segments
++  can appear anywhere a named segment is allowed. `*name` captures the
+   remaining segments as an array of strings, possibly empty, and must appear
+   last. Names match `[A-Za-z_][A-Za-z0-9_]*` and can appear only once in a
+   pattern, across all types of captures.
+@@ -60,18 +62,27 @@ router.href('asset', { parts: ['print', 'cover.svg'] }) // '/assets/print/cover.
+ ## Route precedence
+ 
+ Within the chosen method, compare the parts that match the path from left to
+-right. A literal beats a named parameter, which beats a wildcard. The first
+-difference decides, regardless of how many literals come later. A wildcard
+-occupies one position in this comparison, including when it captures zero
+-segments. Ending the route beats an otherwise identical match with a leftover
+-empty wildcard. When the compared shapes tie, the earlier registration wins.
++right. A literal beats a required parameter, which beats a consumed optional
++parameter, which beats a wildcard. A skipped optional contributes no part.
++The first difference decides, regardless of how many literals come later.
++A wildcard occupies one position in this comparison, including when it captures
++zero segments. Ending the route beats an otherwise identical match with a
++leftover empty wildcard. When the compared shapes tie, fewer skipped optionals
++wins, followed by earlier registration.
++
++When the same route can match the path in several ways, it uses its best shape
++by those rules. After a tie on shape and skipped count, consume the earlier
++optional at the first difference. For example, `/:language?/:region?/guide`
++captures `language` for `/en/guide`.
+ 
+ ## Link generation
+ 
+ - `href(name, params = {})` expands that named route. It throws for unknown
+   names or invalid values. Required parameters must be own properties of
+-  `params` with nonempty string values. Wildcards must be own properties with
+-  an array of nonempty strings, with `[]` valid. Unused properties are ignored.
++  `params` with nonempty string values. An optional parameter uses the same
++  string validation and is skipped when its own property is absent or its value
++  is `undefined`. Wildcards must be own properties with an array of nonempty
++  strings, with `[]` valid. Unused properties are ignored.
+ - Every segment is encoded individually using `encodeURIComponent`, including
+   registered literals. Slashes in parameter values become `%2F`, and a literal
+   percent sign in a value is encoded too. There is no query string in the
+diff --git a/src/catalog.ts b/src/catalog.ts
+index e2d8166..e60c363 100644
+--- a/src/catalog.ts
++++ b/src/catalog.ts
+@@ -1,6 +1,5 @@
+ import { normalizeMethod } from './method.ts'
+ import { parsePattern } from './pattern.ts'
+-import { shapeOf } from './precedence.ts'
+ import type { RequestPath, RouteDefinition, RouteEntry } from './types.ts'
+ 
+ class MethodRoutes {
+@@ -61,7 +60,6 @@ export class RouteCatalog {
+       name,
+       method,
+       pattern,
+-      precedence: shapeOf(pattern),
+       ordinal: this.#byName.size,
+     }
+ 
+diff --git a/src/link.ts b/src/link.ts
+index 72c1c88..fe7bacc 100644
+--- a/src/link.ts
++++ b/src/link.ts
+@@ -34,6 +34,10 @@ export function linkPath(pattern: ParsedPattern, params: LinkParams): string {
+ 
+     const value = ownValue(params, segment.name)
+ 
++    if (segment.kind === 'optional' && value === undefined) {
++      continue
++    }
++
+     if (segment.kind === 'wildcard') {
+       appendWildcard(pieces, segment.name, value)
+     } else {
+diff --git a/src/match.ts b/src/match.ts
+index f51f728..aec809b 100644
+--- a/src/match.ts
++++ b/src/match.ts
+@@ -1,40 +1,83 @@
+ import { slashMatches } from './path.ts'
+-import { compareRoutes } from './precedence.ts'
+-import type { CandidateMatch, Captures, RequestPath, RouteEntry } from './types.ts'
++import { compareShapes, specificity } from './precedence.ts'
++import type { Capture, MatchShape } from './precedence.ts'
++import type { CandidateMatch, RequestPath, RouteEntry } from './types.ts'
+ 
+-function capturePath(route: RouteEntry, target: RequestPath): Captures | undefined {
+-  const fields: [string, string | string[]][] = []
+-  let offset = 0
++const end: MatchShape = { first: undefined, skipped: 0 }
+ 
+-  for (const segment of route.pattern.segments) {
+-    if (segment.kind === 'wildcard') {
+-      fields.push([segment.name, target.segments.slice(offset)])
+-      offset = target.segments.length
+-      break
+-    }
++function prepend(rank: number, tail: MatchShape, capture?: Capture): MatchShape {
++  return {
++    first: { rank, next: tail.first, capture },
++    skipped: tail.skipped,
++  }
++}
+ 
+-    const value = target.segments[offset]
+-    if (value === undefined) {
+-      return undefined
++function matchShape(route: RouteEntry, target: RequestPath): MatchShape | undefined {
++  const parts = route.pattern.segments
++  const length = target.segments.length
++  let suffixes = new Map([[length, end]])
++
++  // These bounds describe the number of segments the unprocessed prefix can
++  // consume. Fixed prefixes only need one offset per step.
++  let maxOffset = parts.length - Number(parts.at(-1)?.kind === 'wildcard')
++  let minOffset = parts.filter(part => part.kind === 'parameter' || part.kind === 'literal').length
++
++  for (let index = parts.length - 1; index >= 0; index--) {
++    const part = parts[index]
++    if (part.kind !== 'wildcard') {
++      maxOffset--
++    }
++    if (part.kind === 'parameter' || part.kind === 'literal') {
++      minOffset--
+     }
+ 
+-    if (segment.kind === 'literal') {
+-      if (segment.value !== value) {
+-        return undefined
++    const current = new Map<number, MatchShape>()
++    for (let offset = minOffset; offset <= Math.min(length, maxOffset); offset++) {
++      if (part.kind === 'wildcard') {
++        current.set(offset, prepend(specificity.wildcard, end, { name: part.name, value: offset }))
++        continue
+       }
+-    } else {
+-      fields.push([segment.name, value])
+-    }
+ 
+-    offset++
+-  }
++      // Keep the best matching suffix for each offset. Both optional branches
++      // can use it without exploring all complete assignments again.
++      const after = suffixes.get(offset + 1)
++      const value = target.segments[offset]
++      let best: MatchShape | undefined
+ 
+-  if (offset !== target.segments.length) {
+-    return undefined
++      if (after && value !== undefined) {
++        if (part.kind === 'literal') {
++          if (part.value === value) {
++            best = prepend(specificity.literal, after)
++          }
++        } else {
++          best = prepend(specificity[part.kind], after, { name: part.name, value })
++        }
++      }
++
++      if (part.kind === 'optional') {
++        const afterSkipping = suffixes.get(offset)
++        if (afterSkipping) {
++          const skipped = { ...afterSkipping, skipped: afterSkipping.skipped + 1 }
++          // When both shapes tie, consume the current optional before looking
++          // at decisions farther to the right.
++          if (!best || compareShapes(skipped, best) > 0) {
++            best = skipped
++          }
++        }
++      }
++
++      if (best) {
++        current.set(offset, best)
++      }
++    }
++
++    if (current.size === 0) {
++      return undefined
++    }
++    suffixes = current
+   }
+ 
+-  // Object.fromEntries treats capture names as data, including __proto__.
+-  return Object.fromEntries(fields)
++  return suffixes.get(0)
+ }
+ 
+ export function bestMatch(
+@@ -42,22 +85,36 @@ export function bestMatch(
+   target: RequestPath,
+   policy: 'ignore' | 'strict',
+ ): CandidateMatch | undefined {
+-  let best: CandidateMatch | undefined
++  let best: { route: RouteEntry; shape: MatchShape } | undefined
+ 
+   for (const route of candidates) {
+-    if (best && compareRoutes(route, best.route) <= 0) {
++    if (!slashMatches(target, route.pattern.trailingSlash, policy)) {
+       continue
+     }
+ 
+-    if (!slashMatches(target, route.pattern.trailingSlash, policy)) {
+-      continue
++    const shape = matchShape(route, target)
++    if (shape) {
++      const priority = best
++        ? compareShapes(shape, best.shape) || best.route.ordinal - route.ordinal
++        : 1
++      if (priority > 0) {
++        best = { route, shape }
++      }
+     }
++  }
+ 
+-    const captures = capturePath(route, target)
+-    if (captures) {
+-      best = { route, captures }
++  if (!best) {
++    return undefined
++  }
++
++  const fields: [string, string | string[]][] = []
++  for (let step = best.shape.first; step; step = step.next) {
++    if (step.capture) {
++      const { name, value } = step.capture
++      fields.push([name, typeof value === 'number' ? target.segments.slice(value) : value])
+     }
+   }
+ 
+-  return best
++  // Object.fromEntries treats capture names as data, including __proto__.
++  return { route: best.route, captures: Object.fromEntries(fields) }
+ }
+diff --git a/src/pattern.ts b/src/pattern.ts
+index 2012598..132ab54 100644
+--- a/src/pattern.ts
++++ b/src/pattern.ts
+@@ -4,16 +4,17 @@ import type { ParsedPattern, PatternSegment } from './types.ts'
+ const captureName = /^[A-Za-z_][A-Za-z0-9_]*$/
+ 
+ function parseSegment(raw: string): PatternSegment {
+-  if (/[?#]/.test(raw)) {
+-    throw new Error('Use percent escapes for reserved literal characters')
+-  }
+-
+   const marker = raw[0]
+   if (marker !== ':' && marker !== '*') {
++    if (/[?#]/.test(raw)) {
++      throw new Error('Use percent escapes for reserved literal characters')
++    }
++
+     return { kind: 'literal', value: decodeURIComponent(raw) }
+   }
+ 
+-  const name = raw.slice(1)
++  const optional = marker === ':' && raw.endsWith('?')
++  const name = raw.slice(1, optional ? -1 : undefined)
+   if (!captureName.test(name)) {
+     throw new Error('Invalid capture name')
+   }
+@@ -22,7 +23,7 @@ function parseSegment(raw: string): PatternSegment {
+     return { kind: 'wildcard', name }
+   }
+ 
+-  return { kind: 'parameter', name }
++  return { kind: optional ? 'optional' : 'parameter', name }
+ }
+ 
+ export function parsePattern(source: string): ParsedPattern {
+diff --git a/src/precedence.ts b/src/precedence.ts
+index f472fe3..d032ea4 100644
+--- a/src/precedence.ts
++++ b/src/precedence.ts
+@@ -1,31 +1,48 @@
+-import type { ParsedPattern, RouteEntry } from './types.ts'
+-
+-const specificity = {
+-  literal: 2,
+-  parameter: 1,
++export const specificity = {
++  literal: 3,
++  parameter: 2,
++  optional: 1,
+   wildcard: 0,
+ } as const
+ 
+-export function shapeOf(pattern: ParsedPattern): number[] {
+-  return pattern.segments.map(segment => specificity[segment.kind])
++export interface Capture {
++  name: string
++  /** A wildcard stores the path offset where its capture starts. */
++  value: string | number
++}
++
++export interface MatchedSegment {
++  rank: number
++  next: MatchedSegment | undefined
++  capture?: Capture
++}
++
++export interface MatchShape {
++  first: MatchedSegment | undefined
++  skipped: number
+ }
+ 
+ /** A positive result means left has priority. */
+-function compareShapes(left: readonly number[], right: readonly number[]): number {
+-  const sharedLength = Math.min(left.length, right.length)
++export function compareShapes(left: MatchShape, right: MatchShape): number {
++  let a = left.first
++  let b = right.first
+ 
+-  for (let index = 0; index < sharedLength; index++) {
+-    const difference = left[index] - right[index]
++  while (a && b && a !== b) {
++    const difference = a.rank - b.rank
+     if (difference !== 0) {
+       return difference
+     }
++    a = a.next
++    b = b.next
+   }
+ 
+-  // For two matches on the same path, a leftover part at the end of a
+-  // compared shape can only be a wildcard that captured nothing.
+-  return right.length - left.length
+-}
+-
+-export function compareRoutes(left: RouteEntry, right: RouteEntry): number {
+-  return compareShapes(left.precedence, right.precedence) || right.ordinal - left.ordinal
++  // With the same path and equal ranks up to an ending, any extra part is
++  // a wildcard that captured nothing.
++  if (a && !b) {
++    return -1
++  }
++  if (b && !a) {
++    return 1
++  }
++  return right.skipped - left.skipped
+ }
+diff --git a/src/types.ts b/src/types.ts
+index 6e80f0f..8552e2e 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -33,12 +33,17 @@ export interface ParameterSegment {
+   name: string
+ }
+ 
++export interface OptionalSegment {
++  kind: 'optional'
++  name: string
++}
++
+ export interface WildcardSegment {
+   kind: 'wildcard'
+   name: string
+ }
+ 
+-export type PatternSegment = LiteralSegment | ParameterSegment | WildcardSegment
++export type PatternSegment = LiteralSegment | ParameterSegment | OptionalSegment | WildcardSegment
+ 
+ export interface ParsedPattern {
+   segments: readonly PatternSegment[]
+@@ -49,7 +54,6 @@ export interface RouteEntry {
+   name: string
+   method: string
+   pattern: ParsedPattern
+-  precedence: readonly number[]
+   /** Ordinal across all methods and dispatch buckets. */
+   ordinal: number
+ }
+diff --git a/test/optional.test.ts b/test/optional.test.ts
+new file mode 100644
+index 0000000..a3f39d8
+--- /dev/null
++++ b/test/optional.test.ts
+@@ -0,0 +1,26 @@
++import assert from 'node:assert/strict'
++import test from 'node:test'
++import { Router } from '../src/index.ts'
++
++test('the same path can favor omission even when the optional could consume', () => {
++  const router = new Router()
++    .add({ name: 'generic', method: 'GET', pattern: '/:section/:entry/*rest' })
++  assert.doesNotThrow(() => router.add({
++    name: 'handbook', method: 'GET', pattern: '/:locale?/handbook/*rest',
++  }))
++
++  const path = router.href('handbook', { rest: ['handbook', 'welcome'] })
++  assert.deepEqual(router.match('GET', path), {
++    name: 'handbook', method: 'GET', params: { rest: ['handbook', 'welcome'] },
++  })
++})
++
++test('omitting every capture in strict mode can still generate the root', () => {
++  const router = new Router({ trailingSlash: 'strict' })
++    .add({ name: 'edition', method: 'GET', pattern: '/:language?/:region?/' })
++
++  assert.equal(router.href('edition'), '/')
++  assert.deepEqual(router.match('HEAD', '/')?.params, {})
++  assert.deepEqual(router.match('GET', '/en/')?.params, { language: 'en' })
++  assert.equal(router.match('GET', '/en'), null)
++})

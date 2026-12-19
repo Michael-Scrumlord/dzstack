@@ -1,0 +1,266 @@
+diff --git a/linkpreview/network.py b/linkpreview/network.py
+index 109719c..fa7abf1 100644
+--- a/linkpreview/network.py
++++ b/linkpreview/network.py
+@@ -1,7 +1,7 @@
+ """Validate the resolver snapshot and choose the address for a request."""
+ 
+ from collections.abc import Iterable
+-from ipaddress import IPv4Address, IPv4Network, IPv6Network, ip_address, ip_network
++from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_address, ip_network
+ 
+ from .models import PreviewRejected, PreviewUnavailable, Resolver
+ 
+@@ -29,17 +29,15 @@ class AddressPolicy:
+         addresses = tuple(self._approved_address(answer) for answer in answers)
+         return str(addresses[0])
+ 
+-    def _approved_address(self, answer: str) -> IPv4Address:
++    def _approved_address(self, answer: str) -> IPv4Address | IPv6Address:
+         if not isinstance(answer, str) or "%" in answer:
+             raise PreviewRejected("Invalid address in DNS answer")
+         try:
+             address = ip_address(answer)
+         except ValueError as exc:
+             raise PreviewRejected("Invalid address in DNS answer") from exc
+-        # Until the address handoff supports both families, refuse the whole
+-        # answer if any of its records are outside the supported subset.
+-        if not isinstance(address, IPv4Address):
+-            raise PreviewRejected("Only IPv4 is enabled")
++        if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
++            raise PreviewRejected("Mapped IPv6 address in DNS answer")
+         if not any(address in network for network in self._networks):
+             raise PreviewRejected("Address is outside the approved networks")
+         return address
+diff --git a/linkpreview/origins.py b/linkpreview/origins.py
+index 25e8e52..6225cb2 100644
+--- a/linkpreview/origins.py
++++ b/linkpreview/origins.py
+@@ -3,7 +3,7 @@
+ from collections.abc import Iterable
+ from dataclasses import dataclass
+ import re
+-from urllib.parse import urlsplit, urlunsplit
++from urllib.parse import SplitResult, urlsplit, urlunsplit
+ 
+ from .models import Origin, PreviewRejected
+ 
+@@ -11,7 +11,7 @@ from .models import Origin, PreviewRejected
+ DEFAULT_PORTS = {"http": 80, "https": 443}
+ LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+ HEX_NUMBER = re.compile(r"0x[0-9a-f]*")
+-AUTHORITY = re.compile(r"([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?")
++AUTHORITY = re.compile(r"([^:@%\[\]]+)(?::([0-9]{1,5}))?")
+ 
+ 
+ @dataclass(frozen=True)
+@@ -25,10 +25,15 @@ class Target:
+ 
+ 
+ def _dns_host(host: str) -> str:
+-    if not host.isascii() or len(host) > 253:
+-        raise ValueError("Host must be an ASCII DNS name")
+-    normalized = host.lower()
+-    labels = normalized.split(".")
++    if not isinstance(host, str):
++        raise ValueError("Expected a DNS name")
++    labels = [
++        label.encode("idna").decode("ascii").lower()
++        for label in host.removesuffix(".").split(".")
++    ]
++    normalized = ".".join(labels)
++    if len(normalized) > 253:
++        raise ValueError("DNS name is too long")
+     if any(not LABEL.fullmatch(label) for label in labels):
+         raise ValueError("Invalid DNS label")
+     last_label = labels[-1]
+@@ -46,6 +51,8 @@ def _port(value: int) -> int:
+ 
+ 
+ def _configured_origin(origin: Origin) -> Origin:
++    if not isinstance(origin.scheme, str):
++        raise ValueError("Expected an origin scheme")
+     scheme = origin.scheme.lower()
+     if scheme not in DEFAULT_PORTS:
+         raise ValueError("Unsupported origin scheme")
+@@ -53,12 +60,35 @@ def _configured_origin(origin: Origin) -> Origin:
+     return Origin(scheme, _dns_host(origin.host), port)
+ 
+ 
+-def _check_raw_url(value: str) -> None:
+-    if not value or any(
++def _split_url(value: str) -> SplitResult:
++    # urlsplit discards some raw characters, so validate before handing it
++    # either a submission or a redirect Location.
++    if not isinstance(value, str) or not value or any(
+         character.isspace() or ord(character) < 32 or character in "\x7f\\"
+         for character in value
+     ):
+-        raise PreviewRejected("URL contains forbidden characters")
++        raise PreviewRejected("URL is empty or contains forbidden characters")
++    try:
++        return urlsplit(value)
++    except ValueError as exc:
++        raise PreviewRejected("Malformed URL") from exc
++
++
++def _resolved_path(path: str) -> str:
++    """Resolve dot segments in an absolute path, including empty segments."""
++    if not path:
++        return ""
++    segments = path[1:].split("/")
++    resolved = []
++    for index, segment in enumerate(segments):
++        if segment == ".." and resolved:
++            resolved.pop()
++        if segment in {".", ".."}:
++            if index == len(segments) - 1:
++                resolved.append("")
++        else:
++            resolved.append(segment)
++    return "/" + "/".join(resolved)
+ 
+ 
+ class OriginPolicy:
+@@ -66,17 +96,12 @@ class OriginPolicy:
+         self._origins = frozenset(map(_configured_origin, origins))
+ 
+     def target(self, value: str) -> Target:
+-        _check_raw_url(value)
+-        try:
+-            parts = urlsplit(value)
+-        except ValueError as exc:
+-            raise PreviewRejected("Malformed URL") from exc
++        parts = _split_url(value)
+         scheme = parts.scheme
+         if scheme not in DEFAULT_PORTS:
+             raise PreviewRejected("Unsupported URL scheme")
+ 
+-        # Restrictive mode allows only the authority form we can round-trip
+-        # directly. Default ports are implicit in that subset.
++        # Check the whole authority before looking at the bare DNS name.
+         match = AUTHORITY.fullmatch(parts.netloc)
+         if match is None:
+             raise PreviewRejected("Invalid URL authority")
+@@ -87,8 +112,6 @@ class OriginPolicy:
+             port = _port(int(raw_port)) if raw_port is not None else default_port
+         except ValueError as exc:
+             raise PreviewRejected("Invalid origin") from exc
+-        if raw_port is not None and port == default_port:
+-            raise PreviewRejected("Default port must be implicit")
+ 
+         origin = Origin(scheme, host, port)
+         if origin not in self._origins:
+@@ -96,3 +119,32 @@ class OriginPolicy:
+         authority = host if port == default_port else f"{host}:{port}"
+         canonical = urlunsplit((scheme, authority, parts.path or "/", parts.query, ""))
+         return Target(canonical, origin)
++
++    def redirect_target(self, current: Target, location: str) -> Target:
++        reference = _split_url(location)
++        base = urlsplit(current.url)
++        scheme = reference.scheme or base.scheme
++        if base.scheme == "https" and scheme == "http":
++            raise PreviewRejected("HTTPS redirect would downgrade to HTTP")
++
++        if reference.scheme or location.startswith("//"):
++            if not reference.netloc:
++                raise PreviewRejected("Missing redirect authority")
++            authority = reference.netloc
++            path = _resolved_path(reference.path)
++            query = reference.query
++        else:
++            authority = base.netloc
++            if reference.path:
++                path = reference.path
++                if not path.startswith("/"):
++                    directory = base.path.rpartition("/")[0]
++                    path = f"{directory}/{path}"
++                path = _resolved_path(path)
++                query = reference.query
++            else:
++                path = base.path
++                has_query = "?" in location.partition("#")[0]
++                query = reference.query if has_query else base.query
++
++        return self.target(urlunsplit((scheme, authority, path, query, "")))
+diff --git a/linkpreview/service.py b/linkpreview/service.py
+index 6c50cc5..c043eb0 100644
+--- a/linkpreview/service.py
++++ b/linkpreview/service.py
+@@ -41,13 +41,25 @@ class PreviewClient:
+ 
+     def preview(self, url: str) -> Preview:
+         target = self._origins.target(url)
+-        address = self._addresses.resolve(target.host, self._resolver)
+-        response = self._fetch_once(target.url, address)
+-        if response.status in REDIRECT_STATUSES:
+-            # Restrictive mode leaves redirect following disabled. The worker
+-            # owns redirect decisions, so the adapter must also leave them off.
+-            raise PreviewRejected("Redirect handling is disabled")
+-        return render_card(target.url, response)
++        visited = set()
++        redirects_left = self._max_redirects
++        while True:
++            if target.url in visited:
++                raise PreviewRejected("Redirect repeats a previous URL")
++            visited.add(target.url)
++
++            address = self._addresses.resolve(target.host, self._resolver)
++            response = self._fetch_once(target.url, address)
++            if response.status not in REDIRECT_STATUSES:
++                return render_card(target.url, response)
++            if not redirects_left:
++                raise PreviewRejected("Redirect limit exceeded")
++
++            location = response.header("Location")
++            if not location:
++                raise PreviewRejected("Redirect lacks a location")
++            target = self._origins.redirect_target(target, location)
++            redirects_left -= 1
+ 
+     def _fetch_once(self, url: str, address: str) -> Response:
+         try:
+diff --git a/tests/test_worker.py b/tests/test_worker.py
+index af316f5..c0e59aa 100644
+--- a/tests/test_worker.py
++++ b/tests/test_worker.py
+@@ -93,3 +93,38 @@ def test_redirect_to_unapproved_origin_fails(adapters):
+ def test_invalid_configuration_fails_at_construction(adapters, settings):
+     with pytest.raises(ValueError):
+         adapters.client(**settings)
++
++
++def test_root_dot_and_explicit_default_port_use_the_same_origin(adapters):
++    url = "https://ARTICLES.EXAMPLE.COM.:00443/dispatch#top"
++    card = adapters.client().preview(url)
++    assert card.url == "https://articles.example.com/dispatch"
++    assert adapters.lookups == ["articles.example.com"]
++    assert adapters.requests == [(card.url, "192.0.2.18")]
++
++
++def test_redirect_resolves_and_pins_each_request(adapters):
++    start = "https://articles.example.com/daily/start"
++    final = "https://articles.example.com/dispatch?edition=2"
++    answers = iter([["192.0.2.18"], ["2001:0DB8:0001::20"]])
++    lookups = []
++    requests = []
++
++    def resolve(host):
++        lookups.append(host)
++        return next(answers)
++
++    def fetch(url, address):
++        requests.append((url, address))
++        if url == start:
++            return Response(307, {"location": "../dispatch?edition=2"}, b"")
++        return adapters.response
++
++    client = adapters.client(
++        resolver=resolve,
++        fetcher=fetch,
++        networks=["192.0.2.0/24", "2001:db8:1::/48"],
++    )
++    assert client.preview(start).url == final
++    assert lookups == ["articles.example.com", "articles.example.com"]
++    assert requests == [(start, "192.0.2.18"), (final, "2001:db8:1::20")]

@@ -1,0 +1,12 @@
+{
+  "title": "Optional path segments in Waypost",
+  "kind": "feature",
+  "tags": [
+    "typescript",
+    "feature",
+    "heldout",
+    "heldout-hard"
+  ],
+  "max_turns": 30,
+  "timeout_s": 1800
+}

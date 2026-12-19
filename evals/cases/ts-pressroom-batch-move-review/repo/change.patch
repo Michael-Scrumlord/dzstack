@@ -1,0 +1,502 @@
+diff --git a/README.md b/README.md
+index dcaa475..65ea8a9 100644
+--- a/README.md
++++ b/README.md
+@@ -84,3 +84,27 @@ zero. The example ticket occupies the press until minute 540. Snapshot row
+ order carries no meaning. Readers reject unsupported versions and invalid
+ tickets. The shop copies snapshot files between installations, so existing
+ documents must keep their meaning when the writer changes format.
++
++## Moving several tickets
++
++Call `board.moveBatch(moves)` with an array of placements, each with an
++`id`, the expected `revision`, a `press`, and a `start`. The front desk
++uses this when jobs need to trade slots. Its behavior is the same as a move
++for each ticket, except that the board evaluates all destinations together
++and saves them in a single write.
++
++A ticket can appear only once per batch. All selected tickets must be active
++and at the stated revision, including tickets whose placements are unchanged.
++The final schedule must respect occupied intervals both between moved tickets
++and against tickets outside the batch. The old slots of tickets in the batch
++are available when evaluating destinations. If validation or the save fails,
++no ticket changes.
++
++The result has one ticket per input entry, in input order. Unchanged tickets
++keep their revisions, and an empty or entirely unchanged batch does not save.
++Bulk moves follow the same call-order and commit rules as other writes.
++
++The writer now saves version 2 snapshots. Each row in `rows` is a tuple
++containing ID, label, press, start, run, revision, canceled, and optionally
++cleanup. An omitted cleanup in version 2 means zero. This format has no
++meaningful row order, and readers still accept version 1 board files.
+diff --git a/src/board.ts b/src/board.ts
+index 5ac4530..fc3b38e 100644
+--- a/src/board.ts
++++ b/src/board.ts
+@@ -5,36 +5,32 @@ import {
+   nextRevision,
+   requireActive,
+   requireRevision,
+-  validatePlacement,
+   validateText,
+   type Booking,
+   type ListOptions,
+   type Placement,
+   type Ticket,
+ } from './model.ts';
+-import { assertAvailable } from './occupancy.ts';
+-import { decodeSnapshot, encodeSnapshot, type Tickets } from './snapshot.ts';
++import { planMoves, type MoveRequest } from './moves.ts';
++import { Occupancy } from './occupancy.ts';
++import { Repository } from './repository.ts';
+ import type { SnapshotStore } from './store.ts';
+ 
+-interface WriteResult {
+-  ticket: Ticket;
+-  changed: boolean;
+-}
++export type { MoveRequest } from './moves.ts';
+ 
+ export class Board {
+-  readonly #store: SnapshotStore;
++  readonly #records: Repository;
+   readonly #presses: ReadonlySet<string>;
+-  #tail: Promise<void> = Promise.resolve();
+ 
+   constructor(store: SnapshotStore, presses: Iterable<string>) {
+     const configured = new Set(presses);
+     for (const press of configured) validateText(press, 'press');
+-    this.#store = store;
++    this.#records = new Repository(store);
+     this.#presses = configured;
+   }
+ 
+   async list(options: ListOptions = {}): Promise<Ticket[]> {
+-    const tickets = await this.#load();
++    const tickets = await this.#records.read();
+     return [...tickets.values()]
+       .filter(ticket => options.includeCanceled || !ticket.canceled)
+       .filter(ticket => options.press === undefined || ticket.press === options.press)
+@@ -42,67 +38,42 @@ export class Board {
+   }
+ 
+   async get(id: string): Promise<Ticket | undefined> {
+-    return (await this.#load()).get(id);
++    return (await this.#records.read()).get(id);
+   }
+ 
+   book(booking: Booking): Promise<Ticket> {
+     const input = { ...booking };
+-    return this.#write(tickets => {
++    return this.#records.write(tickets => {
+       const ticket = createTicket(input, this.#presses);
+       if (tickets.has(ticket.id)) {
+         throw new BoardError('duplicate', `ID already used: ${ticket.id}`);
+       }
+-      assertAvailable(ticket, tickets.values());
+-      return { ticket, changed: true };
++      new Occupancy(tickets.values()).assertAvailable(ticket);
++      return { value: ticket, put: [ticket] };
+     });
+   }
+ 
+   move(id: string, revision: number, placement: Placement): Promise<Ticket> {
+-    const target = { press: placement.press, start: placement.start };
+-    return this.#write(tickets => {
+-      const current = requireActive(tickets.get(id), id);
+-      requireRevision(current, revision);
+-      const ticket = { ...current, ...target };
+-      validatePlacement(ticket, this.#presses);
+-      if (ticket.press === current.press && ticket.start === current.start) {
+-        return { ticket, changed: false };
+-      }
+-      assertAvailable(ticket, tickets.values());
+-      return { ticket: { ...ticket, revision: nextRevision(ticket) }, changed: true };
++    const input = { id, revision, press: placement.press, start: placement.start };
++    return this.#records.write(tickets => {
++      const { results, updates } = planMoves(tickets, [input], this.#presses);
++      return { value: results[0], put: updates };
+     });
+   }
+ 
++  async moveBatch(requests: readonly MoveRequest[]): Promise<Ticket[]> {
++    const input = requests.map(request => ({ ...request }));
++    const view = await this.#records.read();
++    const { results, updates } = planMoves(view, input, this.#presses);
++    return this.#records.write(() => ({ value: results, put: updates }));
++  }
++
+   cancel(id: string, revision: number): Promise<Ticket> {
+-    return this.#write(tickets => {
++    return this.#records.write(tickets => {
+       const current = requireActive(tickets.get(id), id);
+       requireRevision(current, revision);
+-      return {
+-        ticket: { ...current, canceled: true, revision: nextRevision(current) },
+-        changed: true,
+-      };
++      const ticket = { ...current, canceled: true, revision: nextRevision(current) };
++      return { value: ticket, put: [ticket] };
+     });
+   }
+-
+-  async #load(): Promise<Tickets> {
+-    return decodeSnapshot(await this.#store.load());
+-  }
+-
+-  #write(operation: (tickets: Tickets) => WriteResult): Promise<Ticket> {
+-    const result = this.#tail.then(async () => {
+-      const { ticket, changed } = await this.#apply(operation);
+-      return { ...ticket };
+-    });
+-    this.#tail = result.then(() => {}, () => {});
+-    return result;
+-  }
+-
+-  async #apply(operation: (tickets: Tickets) => WriteResult): Promise<WriteResult> {
+-    const tickets = await this.#load();
+-    const result = operation(tickets);
+-    if (result.changed) {
+-      tickets.set(result.ticket.id, result.ticket);
+-      await this.#store.save(encodeSnapshot(tickets.values()));
+-    }
+-    return result;
+-  }
+ }
+diff --git a/src/moves.ts b/src/moves.ts
+new file mode 100644
+index 0000000..2260476
+--- /dev/null
++++ b/src/moves.ts
+@@ -0,0 +1,59 @@
++import {
++  BoardError,
++  nextRevision,
++  requireActive,
++  requireRevision,
++  validatePlacement,
++  type Placement,
++  type Ticket,
++} from './model.ts';
++import { assertIncomingFit, Occupancy } from './occupancy.ts';
++
++export interface MoveRequest extends Placement {
++  id: string;
++  revision: number;
++}
++
++export interface MovePlan {
++  results: Ticket[];
++  updates: Ticket[];
++}
++
++export function planMoves(
++  tickets: ReadonlyMap<string, Ticket>,
++  requests: readonly MoveRequest[],
++  presses: ReadonlySet<string>,
++): MovePlan {
++  const selected = new Set<string>();
++  const results: Ticket[] = [];
++  const updates: Ticket[] = [];
++
++  for (const { id, revision, press, start } of requests) {
++    if (selected.has(id)) {
++      throw new BoardError('duplicate', `Repeated move for ticket: ${id}`);
++    }
++    selected.add(id);
++    const current = requireActive(tickets.get(id), id);
++    const target = { ...current, press, start };
++    validatePlacement(target, presses);
++
++    if (current.press === press && current.start === start) {
++      results.push(current);
++      continue;
++    }
++
++    requireRevision(current, revision);
++    const updated = { ...target, revision: nextRevision(current) };
++    results.push(updated);
++    updates.push(updated);
++  }
++
++  if (updates.length) {
++    // Every selected ticket is represented in results at its final placement.
++    const stationary = new Occupancy(tickets.values(), selected);
++    for (const ticket of results) stationary.assertAvailable(ticket);
++    assertIncomingFit(results);
++  }
++
++  return { results, updates };
++}
+diff --git a/src/occupancy.ts b/src/occupancy.ts
+index fcd6fa1..2d55828 100644
+--- a/src/occupancy.ts
++++ b/src/occupancy.ts
+@@ -1,31 +1,57 @@
+-import { BoardError, type Ticket } from './model.ts';
++import { BoardError, compareId, compareSchedule, type Ticket } from './model.ts';
+ 
+-export interface Interval {
++interface Interval {
+   id: string;
+-  press: string;
+   start: number;
+   end: number;
+ }
+ 
+-export function occupiedBy(ticket: Ticket): Interval {
++function occupiedBy(ticket: Ticket): Interval {
+   return {
+     id: ticket.id,
+-    press: ticket.press,
+     start: ticket.start,
+     end: ticket.start + ticket.run + ticket.cleanup,
+   };
+ }
+ 
+-export function overlaps(left: Interval, right: Interval): boolean {
+-  return left.press === right.press && left.start < right.end && right.start < left.end;
++function conflict(first: string, second: string): BoardError {
++  return new BoardError('conflict', `Tickets overlap: ${first}, ${second}`);
+ }
+ 
+-export function assertAvailable(candidate: Ticket, tickets: Iterable<Ticket>): void {
+-  const target = occupiedBy(candidate);
+-  for (const ticket of tickets) {
+-    if (ticket.canceled || ticket.id === candidate.id) continue;
+-    if (overlaps(target, occupiedBy(ticket))) {
+-      throw new BoardError('conflict', `Tickets overlap: ${candidate.id}, ${ticket.id}`);
++export class Occupancy {
++  readonly #intervals = new Map<string, Interval[]>();
++
++  constructor(tickets: Iterable<Ticket>, excluding: ReadonlySet<string> = new Set()) {
++    for (const ticket of tickets) {
++      if (ticket.canceled || excluding.has(ticket.id)) continue;
++      const intervals = this.#intervals.get(ticket.press);
++      if (intervals) {
++        intervals.push(occupiedBy(ticket));
++      } else {
++        this.#intervals.set(ticket.press, [occupiedBy(ticket)]);
++      }
++    }
++  }
++
++  assertAvailable(ticket: Ticket): void {
++    const { start, end } = occupiedBy(ticket);
++    for (const interval of this.#intervals.get(ticket.press) ?? []) {
++      if (start < interval.end && interval.start < end) {
++        throw conflict(ticket.id, interval.id);
++      }
++    }
++  }
++}
++
++export function assertIncomingFit(tickets: readonly Ticket[]): void {
++  const ordered = [...tickets].sort((left, right) =>
++    compareId(left.press, right.press) || compareSchedule(left, right),
++  );
++  let previous: Ticket | undefined;
++  for (const ticket of ordered) {
++    if (previous?.press === ticket.press && previous.start + previous.run > ticket.start) {
++      throw conflict(previous.id, ticket.id);
+     }
++    previous = ticket;
+   }
+ }
+diff --git a/src/repository.ts b/src/repository.ts
+new file mode 100644
+index 0000000..96bb790
+--- /dev/null
++++ b/src/repository.ts
+@@ -0,0 +1,35 @@
++import type { Ticket } from './model.ts';
++import { decodeSnapshot, encodeSnapshot, type Tickets } from './snapshot.ts';
++import type { SnapshotStore } from './store.ts';
++
++interface Write<Result> {
++  value: Result;
++  put: readonly Ticket[];
++}
++
++export class Repository {
++  readonly #store: SnapshotStore;
++  #tail: Promise<void> = Promise.resolve();
++
++  constructor(store: SnapshotStore) {
++    this.#store = store;
++  }
++
++  async read(): Promise<Tickets> {
++    return decodeSnapshot(await this.#store.load());
++  }
++
++  write<Result>(prepare: (tickets: ReadonlyMap<string, Ticket>) => Write<Result>): Promise<Result> {
++    const result = this.#tail.then(async () => {
++      const tickets = await this.read();
++      const { value, put } = prepare(tickets);
++      if (put.length) {
++        for (const ticket of put) tickets.set(ticket.id, ticket);
++        await this.#store.save(encodeSnapshot(tickets.values()));
++      }
++      return value;
++    });
++    this.#tail = result.then(() => {}, () => {});
++    return result;
++  }
++}
+diff --git a/src/snapshot.ts b/src/snapshot.ts
+index 0dc9ce5..0565f9d 100644
+--- a/src/snapshot.ts
++++ b/src/snapshot.ts
+@@ -1,29 +1,51 @@
+-import { BoardError, DEFAULT_CLEANUP, validateTicket, type Ticket } from './model.ts';
++import { BoardError, compareId, validateTicket, type Ticket } from './model.ts';
+ 
+ export type Tickets = Map<string, Ticket>;
+ 
++type Row = [
++  id: string,
++  label: string,
++  press: string,
++  start: number,
++  run: number,
++  revision: number,
++  canceled: boolean,
++  cleanup?: number,
++];
++
+ function isRecord(value: unknown): value is Record<string, unknown> {
+   return typeof value === 'object' && value !== null && !Array.isArray(value);
+ }
+ 
+-function decodeTicket(row: unknown): Ticket {
++function legacyRow(row: unknown): unknown[] {
+   if (!isRecord(row)) {
+     throw new BoardError('snapshot', 'Expected a ticket object');
+   }
+-  const ticket = {
+-    id: row.id,
+-    label: row.label,
+-    press: row.press,
+-    start: row.start,
+-    run: row.run,
+-    cleanup: row.cleanup === undefined ? DEFAULT_CLEANUP : row.cleanup,
+-    revision: row.revision,
+-    canceled: row.canceled,
+-  } as Ticket;
++  return [
++    row.id, row.label, row.press, row.start, row.run,
++    row.revision, row.canceled, row.cleanup,
++  ];
++}
++
++function unpack(row: unknown): Ticket {
++  if (!Array.isArray(row) || row.length < 7 || row.length > 8) {
++    throw new BoardError('snapshot', 'Invalid ticket row');
++  }
++  const [id, label, press, start, run, revision, canceled, cleanup = 0] = row;
++  const ticket = { id, label, press, start, run, cleanup, revision, canceled } as Ticket;
+   validateTicket(ticket);
+   return ticket;
+ }
+ 
++function pack(ticket: Ticket): Row {
++  const row: Row = [
++    ticket.id, ticket.label, ticket.press, ticket.start,
++    ticket.run, ticket.revision, ticket.canceled,
++  ];
++  if (ticket.cleanup !== 0) row.push(ticket.cleanup);
++  return row;
++}
++
+ export function decodeSnapshot(document: string | undefined): Tickets {
+   if (document === undefined) return new Map();
+ 
+@@ -33,13 +55,22 @@ export function decodeSnapshot(document: string | undefined): Tickets {
+   } catch {
+     throw new BoardError('snapshot', 'Snapshot is not valid JSON');
+   }
+-  if (!isRecord(data) || data.version !== 1 || !Array.isArray(data.tickets)) {
++  if (!isRecord(data)) {
++    throw new BoardError('snapshot', 'Expected a snapshot object');
++  }
++
++  let rows: Iterable<unknown>;
++  if (data.version === 1 && Array.isArray(data.tickets)) {
++    rows = data.tickets.map(legacyRow);
++  } else if (data.version === 2 && Array.isArray(data.rows)) {
++    rows = data.rows;
++  } else {
+     throw new BoardError('snapshot', 'Unsupported snapshot format');
+   }
+ 
+   const tickets: Tickets = new Map();
+-  for (const row of data.tickets) {
+-    const ticket = decodeTicket(row);
++  for (const row of rows) {
++    const ticket = unpack(row);
+     if (tickets.has(ticket.id)) {
+       throw new BoardError('snapshot', `Duplicate stored ID: ${ticket.id}`);
+     }
+@@ -49,5 +80,8 @@ export function decodeSnapshot(document: string | undefined): Tickets {
+ }
+ 
+ export function encodeSnapshot(tickets: Iterable<Ticket>): string {
+-  return JSON.stringify({ version: 1, tickets: [...tickets] }, null, 2) + '\n';
++  const rows = [...tickets]
++    .sort((left, right) => compareId(left.id, right.id))
++    .map(pack);
++  return JSON.stringify({ version: 2, rows }) + '\n';
+ }
+diff --git a/test/moves.test.ts b/test/moves.test.ts
+new file mode 100644
+index 0000000..58a37c3
+--- /dev/null
++++ b/test/moves.test.ts
+@@ -0,0 +1,45 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { Board } from '../src/board.ts';
++import { job, MemoryStore } from './support.ts';
++
++test('a batch can swap two tickets in one save', async () => {
++  const store = new MemoryStore();
++  const board = new Board(store, ['press-a']);
++  await board.book(job('cover', { start: 100 }));
++  await board.book(job('insert', { start: 145 }));
++
++  const result = await board.moveBatch([
++    { id: 'cover', revision: 1, press: 'press-a', start: 145 },
++    { id: 'insert', revision: 1, press: 'press-a', start: 100 },
++  ]);
++  assert.equal(store.writes, 3);
++  assert.deepEqual(result.map(({ id, start, revision }) => [id, start, revision]), [
++    ['cover', 145, 2], ['insert', 100, 2],
++  ]);
++});
++
++test('a batch blocked by a stationary ticket does not save', async () => {
++  const store = new MemoryStore();
++  const board = new Board(store, ['press-a']);
++  await board.book(job('cover', { start: 100 }));
++  await board.book(job('insert', { start: 200 }));
++  await board.book(job('stationary', { start: 300 }));
++  const original = store.document;
++
++  await assert.rejects(board.moveBatch([
++    { id: 'cover', revision: 1, press: 'press-a', start: 400 },
++    { id: 'insert', revision: 1, press: 'press-a', start: 330 },
++  ]), { code: 'conflict' });
++  assert.equal(store.document, original);
++});
++
++test('duplicate selections are rejected and empty batches do not write', async () => {
++  const store = new MemoryStore();
++  const board = new Board(store, ['press-a']);
++  await board.book(job('cover', { start: 100 }));
++  const move = { id: 'cover', revision: 1, press: 'press-a', start: 145 };
++  await assert.rejects(board.moveBatch([move, move]), { code: 'duplicate' });
++  assert.deepEqual(await board.moveBatch([]), []);
++  assert.equal(store.writes, 1);
++});

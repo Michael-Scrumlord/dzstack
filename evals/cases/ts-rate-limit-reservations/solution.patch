@@ -1,0 +1,257 @@
+diff --git a/src/bucket.ts b/src/bucket.ts
+index 9ae910e..a35d0e5 100644
+--- a/src/bucket.ts
++++ b/src/bucket.ts
+@@ -20,11 +20,13 @@ export class Bucket {
+   advance(now: number): void {
+     const elapsed = now - this.lastRefillMs;
+     const minted = Math.floor(elapsed / this.refillEveryMs);
+-    if (minted === 0) {
++    if (minted >= this.capacity - this.tokens) {
++      this.tokens = this.capacity;
++      this.lastRefillMs = now;
+       return;
+     }
+-    this.tokens = Math.min(this.capacity, this.tokens + minted);
+-    this.lastRefillMs = now;
++    this.tokens += minted;
++    this.lastRefillMs += minted * this.refillEveryMs;
+   }
+ 
+   remaining(): number {
+@@ -38,6 +40,9 @@ export class Bucket {
+   credit(units: number, now: number): void {
+     this.advance(now);
+     this.tokens = Math.min(this.capacity, this.tokens + units);
++    if (this.tokens === this.capacity) {
++      this.lastRefillMs = now;
++    }
+   }
+ 
+   /**
+@@ -48,6 +53,6 @@ export class Bucket {
+     if (units <= this.tokens) {
+       return now;
+     }
+-    return this.lastRefillMs + this.refillEveryMs;
++    return this.lastRefillMs + (units - this.tokens) * this.refillEveryMs;
+   }
+ }
+diff --git a/src/ledger.ts b/src/ledger.ts
+index 378e8d5..2d81bf8 100644
+--- a/src/ledger.ts
++++ b/src/ledger.ts
+@@ -23,26 +23,23 @@ export class Ledger {
+   }
+ 
+   /** null denotes a request that exceeds the static policy. */
+-  take(units: number, now: number): number | null {
++  readyAt(units: number, now: number): number | null {
+     this.advance(now);
+     if (units > this.bucket.capacity || units > this.window.capacity) {
+       return null;
+     }
+-    if (units > this.bucket.remaining()) {
+-      return this.bucket.readyAt(units, now);
+-    }
+-    if (units > this.window.remaining()) {
+-      return this.window.readyAt(units, now);
+-    }
+-    this.bucket.take(units);
+-    this.window.charge(units, now);
+-    return now;
++    return Math.max(this.bucket.readyAt(units, now), this.window.readyAt(units, now));
+   }
+ 
+-  refund(units: number, now: number): void {
+-    this.bucket.credit(units, now);
+-    this.window.advance(now);
+-    this.window.release(units);
++  /** Debit after all scopes have passed their admission checks. */
++  take(units: number, now: number): (at: number) => void {
++    this.bucket.take(units);
++    const entry = this.window.charge(units, now);
++    return (at) => {
++      this.bucket.credit(units, at);
++      this.window.advance(at);
++      this.window.release(entry);
++    };
+   }
+ }
+ 
+diff --git a/src/limiter.ts b/src/limiter.ts
+index 74a6864..c2e9f8a 100644
+--- a/src/limiter.ts
++++ b/src/limiter.ts
+@@ -27,19 +27,20 @@ export class RateLimiter {
+     const now = this.clock.sample();
+     const [account, route] = this.ledgers(request, now);
+ 
+-    const accountReady = account.take(units, now);
+-    if (accountReady !== now) {
+-      return { allowed: false, retryAtMs: accountReady };
++    const accountReady = account.readyAt(units, now);
++    const routeReady = route.readyAt(units, now);
++    if (accountReady === null || routeReady === null) {
++      return { allowed: false, retryAtMs: null };
+     }
+ 
+-    const routeReady = route.take(units, now);
+-    if (routeReady !== now) {
+-      return { allowed: false, retryAtMs: routeReady };
++    const retryAtMs = Math.max(accountReady, routeReady);
++    if (retryAtMs > now) {
++      return { allowed: false, retryAtMs };
+     }
+ 
+     return {
+       allowed: true,
+-      reservation: this.receipt(account, route, units),
++      reservation: this.receipt(account.take(units, now), route.take(units, now)),
+     };
+   }
+ 
+@@ -59,7 +60,10 @@ export class RateLimiter {
+     return [state.ledger, state.route(this.policy.forRoute(request.route), now)];
+   }
+ 
+-  private receipt(account: Ledger, route: Ledger, units: number): Reservation {
++  private receipt(
++    refundAccount: (at: number) => void,
++    refundRoute: (at: number) => void,
++  ): Reservation {
+     let settled = false;
+     return {
+       commit: () => {
+@@ -74,8 +78,8 @@ export class RateLimiter {
+           return false;
+         }
+         const now = this.clock.sample();
+-        account.refund(units, now);
+-        route.refund(units, now);
++        refundAccount(now);
++        refundRoute(now);
+         settled = true;
+         return true;
+       },
+diff --git a/src/window.ts b/src/window.ts
+index 49f5b5e..6b81984 100644
+--- a/src/window.ts
++++ b/src/window.ts
+@@ -2,7 +2,7 @@ import type { Limits } from "./types.ts";
+ 
+ interface Entry {
+   readonly at: number;
+-  units: number;
++  readonly units: number;
+ }
+ 
+ /**
+@@ -12,8 +12,7 @@ interface Entry {
+ export class RollingWindow {
+   readonly capacity: number;
+   private readonly duration: number;
+-  private entries: Entry[] = [];
+-  private head = 0;
++  private readonly entries = new Set<Entry>();
+   private used = 0;
+ 
+   constructor(limits: Limits) {
+@@ -23,17 +22,12 @@ export class RollingWindow {
+ 
+   advance(now: number): void {
+     const cutoff = now - this.duration;
+-    while (this.head < this.entries.length) {
+-      const entry = this.entries[this.head];
++    for (const entry of this.entries) {
+       if (entry.at > cutoff) {
+         break;
+       }
+       this.used -= entry.units;
+-      this.head++;
+-    }
+-    if (this.head >= 32 && this.head * 2 >= this.entries.length) {
+-      this.entries = this.entries.slice(this.head);
+-      this.head = 0;
++      this.entries.delete(entry);
+     }
+   }
+ 
+@@ -41,22 +35,16 @@ export class RollingWindow {
+     return this.capacity - this.used;
+   }
+ 
+-  charge(units: number, now: number): void {
+-    this.entries.push({ at: now, units });
++  charge(units: number, now: number): Entry {
++    const entry = { at: now, units };
++    this.entries.add(entry);
+     this.used += units;
++    return entry;
+   }
+ 
+-  release(units: number): void {
+-    // Return units to this scope's active usage.
+-    for (let index = this.entries.length - 1; index >= this.head; index--) {
+-      const entry = this.entries[index];
+-      const released = Math.min(units, entry.units);
+-      entry.units -= released;
+-      this.used -= released;
+-      units -= released;
+-      if (units === 0) {
+-        return;
+-      }
++  release(entry: Entry): void {
++    if (this.entries.delete(entry)) {
++      this.used -= entry.units;
+     }
+   }
+ 
+@@ -65,9 +53,16 @@ export class RollingWindow {
+    * The caller handles charges that exceed capacity.
+    */
+   readyAt(units: number, now: number): number {
+-    if (units <= this.remaining()) {
++    let deficit = units - this.remaining();
++    if (deficit <= 0) {
+       return now;
+     }
+-    return this.entries[this.head].at + this.duration;
++    for (const entry of this.entries) {
++      deficit -= entry.units;
++      if (deficit <= 0) {
++        return entry.at + this.duration;
++      }
++    }
++    throw new Error("Quota deficit exceeds recorded charges");
+   }
+ }
+diff --git a/test/settlement.test.ts b/test/settlement.test.ts
+new file mode 100644
+index 0000000..dae8442
+--- /dev/null
++++ b/test/settlement.test.ts
+@@ -0,0 +1,23 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { RateLimiter } from "../src/index.ts";
++
++const request = { key: "north", route: "export" };
++
++test("an expired receipt cannot remove another reservation's rolling charge", () => {
++  let now = 0;
++  const account = { burst: 8, refillEveryMs: 2, quota: 8, windowMs: 10 };
++  const route = { ...account, windowMs: 20 };
++  const limiter = new RateLimiter({ account, routes: {}, fallback: route }, () => now);
++
++  const first = limiter.reserve({ ...request, units: 3 });
++  assert.ok(first.allowed);
++  now = 4;
++  const later = limiter.reserve({ ...request, units: 2 });
++  assert.ok(later.allowed);
++  assert.equal(later.reservation.commit(), true);
++  now = 10;
++  assert.equal(first.reservation.refund(), true);
++  const remaining = { tokens: 8, quota: 6 };
++  assert.deepEqual(limiter.inspect(request), { account: remaining, route: remaining });
++});

@@ -1,0 +1,287 @@
+diff --git a/src/batch.ts b/src/batch.ts
+index 0c703a0..1a452be 100644
+--- a/src/batch.ts
++++ b/src/batch.ts
+@@ -14,9 +14,14 @@ export interface BatchPlan {
+ export function planBatch(requested: readonly string[], keys: Keys): BatchPlan {
+   const positions: { requested: string; key: string }[] = [];
+   const distinct = new Set<string>();
++  const bySpelling = new Map<string, string>();
+ 
+   for (const spelling of requested) {
+-    const key = keys.resolve(spelling);
++    let key = bySpelling.get(spelling);
++    if (key === undefined) {
++      key = keys.resolve(spelling);
++      bySpelling.set(spelling, key);
++    }
+     positions.push({ requested: spelling, key });
+     distinct.add(key);
+   }
+diff --git a/src/deadlines.ts b/src/deadlines.ts
+new file mode 100644
+index 0000000..c40521d
+--- /dev/null
++++ b/src/deadlines.ts
+@@ -0,0 +1,96 @@
++import type { CacheWork } from './types.ts';
++
++export interface Deadline {
++  readonly deadline: number;
++  heapIndex: number;
++}
++
++/** A minimum heap with one slot per resident and removal by slot. */
++export class Deadlines<T extends Deadline> {
++  private readonly heap: T[] = [];
++  private readonly onCacheWork?: (kind: CacheWork) => void;
++
++  constructor(onCacheWork?: (kind: CacheWork) => void) {
++    this.onCacheWork = onCacheWork;
++  }
++
++  due(now: number): T | undefined {
++    const first = this.heap[0];
++    return first !== undefined && this.read(first) <= now ? first : undefined;
++  }
++
++  expired(entry: T, now: number): boolean {
++    return this.read(entry) <= now;
++  }
++
++  add(entry: T): void {
++    entry.heapIndex = this.heap.length;
++    this.heap.push(entry);
++    this.moveUp(entry.heapIndex);
++  }
++
++  remove(entry: T): void {
++    const index = entry.heapIndex;
++    const last = this.heap.pop()!;
++    entry.heapIndex = -1;
++    if (last === entry) {
++      return;
++    }
++    this.heap[index] = last;
++    last.heapIndex = index;
++    // Filling the gap with the last slot can violate either its parent
++    // relation or its child relations. A slot that rises needs no descent.
++    if (!this.moveUp(index)) {
++      this.moveDown(index);
++    }
++  }
++
++  clear(): void {
++    this.heap.length = 0;
++  }
++
++  private read(entry: T): number {
++    this.onCacheWork?.('expiry');
++    return entry.deadline;
++  }
++
++  private precedes(a: number, b: number): boolean {
++    return this.read(this.heap[a]) < this.read(this.heap[b]);
++  }
++
++  private swap(a: number, b: number): void {
++    const first = this.heap[a];
++    const second = this.heap[b];
++    this.heap[a] = second;
++    this.heap[b] = first;
++    first.heapIndex = b;
++    second.heapIndex = a;
++  }
++
++  private moveUp(start: number): boolean {
++    let index = start;
++    while (index > 0) {
++      const parent = Math.floor((index - 1) / 2);
++      if (!this.precedes(index, parent)) {
++        break;
++      }
++      this.swap(index, parent);
++      index = parent;
++    }
++    return index !== start;
++  }
++
++  private moveDown(start: number): void {
++    let index = start;
++    while (index * 2 + 1 < this.heap.length) {
++      const left = index * 2 + 1;
++      const right = left + 1;
++      const child = right < this.heap.length && this.precedes(right, left) ? right : left;
++      if (!this.precedes(child, index)) {
++        break;
++      }
++      this.swap(index, child);
++      index = child;
++    }
++  }
++}
+diff --git a/src/residents.ts b/src/residents.ts
+index 91d6b6a..ab76dd7 100644
+--- a/src/residents.ts
++++ b/src/residents.ts
+@@ -1,20 +1,23 @@
++import { Deadlines } from './deadlines.ts';
++import type { Deadline } from './deadlines.ts';
+ import type { CacheWork } from './types.ts';
+ 
+-interface Resident<T> {
++interface Resident<T> extends Deadline {
++  readonly key: string;
+   readonly value: T;
+-  readonly deadline: number;
+-  lastUsed: number;
+ }
+ 
+ export class Residents<T> {
++  // Map order tracks recency while the heap tracks deadlines independently.
+   private readonly entries = new Map<string, Resident<T>>();
+-  private sequence = 0;
++  private readonly deadlines: Deadlines<Resident<T>>;
+   private readonly capacity: number;
+   private readonly onCacheWork?: (kind: CacheWork) => void;
+ 
+   constructor(capacity: number, onCacheWork?: (kind: CacheWork) => void) {
+     this.capacity = capacity;
+     this.onCacheWork = onCacheWork;
++    this.deadlines = new Deadlines(onCacheWork);
+   }
+ 
+   get(key: string, now: number): T | undefined {
+@@ -22,38 +25,40 @@ export class Residents<T> {
+     if (entry === undefined) {
+       return undefined;
+     }
+-    if (this.expired(entry, now)) {
+-      this.entries.delete(key);
++    if (this.deadlines.expired(entry, now)) {
++      this.remove(entry);
+       return undefined;
+     }
+-    entry.lastUsed = ++this.sequence;
++    this.entries.delete(key);
++    this.entries.set(key, entry);
+     return entry.value;
+   }
+ 
+   write(key: string, value: T, now: number, ttlMs: number): void {
++    this.delete(key);
+     if (ttlMs === 0 || this.capacity === 0) {
+-      this.entries.delete(key);
+       return;
+     }
+     this.expire(now);
+-    this.entries.set(key, {
+-      value,
+-      deadline: now + ttlMs,
+-      lastUsed: ++this.sequence,
+-    });
+-
+-    if (this.entries.size > this.capacity) {
++    if (this.entries.size === this.capacity) {
+       this.evictOldest();
+     }
++
++    const entry: Resident<T> = { key, value, deadline: now + ttlMs, heapIndex: -1 };
++    this.entries.set(key, entry);
++    this.deadlines.add(entry);
+   }
+ 
+   delete(key: string): void {
+-    this.entries.delete(key);
++    const entry = this.entries.get(key);
++    if (entry !== undefined) {
++      this.remove(entry);
++    }
+   }
+ 
+   clear(): void {
+     this.entries.clear();
+-    this.sequence = 0;
++    this.deadlines.clear();
+   }
+ 
+   size(now: number): number {
+@@ -61,31 +66,22 @@ export class Residents<T> {
+     return this.entries.size;
+   }
+ 
+-  private expired(entry: Resident<T>, now: number): boolean {
+-    this.onCacheWork?.('expiry');
+-    return entry.deadline <= now;
++  private remove(entry: Resident<T>): void {
++    this.entries.delete(entry.key);
++    this.deadlines.remove(entry);
+   }
+ 
+   private expire(now: number): void {
+-    for (const [key, entry] of this.entries) {
+-      if (this.expired(entry, now)) {
+-        this.entries.delete(key);
+-      }
++    let entry = this.deadlines.due(now);
++    while (entry !== undefined) {
++      this.remove(entry);
++      entry = this.deadlines.due(now);
+     }
+   }
+ 
+   private evictOldest(): void {
+-    let oldest: string | undefined;
+-    let earliestUse = Infinity;
+-    for (const [key, entry] of this.entries) {
+-      this.onCacheWork?.('eviction');
+-      if (entry.lastUsed < earliestUse) {
+-        earliestUse = entry.lastUsed;
+-        oldest = key;
+-      }
+-    }
+-    if (oldest !== undefined) {
+-      this.entries.delete(oldest);
+-    }
++    const oldest = this.entries.values().next().value!;
++    this.onCacheWork?.('eviction');
++    this.remove(oldest);
+   }
+ }
+diff --git a/test/directory.test.ts b/test/directory.test.ts
+index 84e2a60..5d7fa33 100644
+--- a/test/directory.test.ts
++++ b/test/directory.test.ts
+@@ -97,3 +97,32 @@ test('empty and invalid batches do not ask the loader for anything', async () =>
+   await assert.rejects(directory.lookup('north：depot'));
+   assert.deepEqual(calls, []);
+ });
++
++test('a batch folds each spelling once even when it appears in many positions', async () => {
++  let folds = 0;
++  const { directory } = setup({
++    fold: (part) => {
++      folds += 1;
++      return part.normalize('NFKC').toLowerCase();
++    },
++  });
++  folds = 0;
++  const requested = Array.from({ length: 100 }, (_, i) => i % 2 ? ' N:DEPOT ' : 'depot');
++  const results = await directory.lookupMany(requested);
++  assert.deepEqual(results.map((result) => result.requested), requested);
++  assert.ok(results.every((result) => result.key === 'north:depot'));
++  assert.ok(folds <= 3);
++});
++
++test('writes at capacity do not inspect every potential eviction victim', async () => {
++  let visits = 0;
++  const { directory } = setup({
++    capacity: 128,
++    onCacheWork: (kind) => { if (kind === 'eviction') visits += 1; },
++  });
++  await directory.lookupMany(Array.from({ length: 128 }, (_, i) => `post-${i}`));
++  await directory.lookup('post-0');
++  for (let i = 0; i < 5; i += 1) await directory.lookup(`new-${i}`);
++  assert.equal(directory.state().resident, 128);
++  assert.ok(visits <= 5 * 32);
++});

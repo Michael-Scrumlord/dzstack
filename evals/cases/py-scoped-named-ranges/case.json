@@ -1,0 +1,12 @@
+{
+  "title": "Add scoped names to LedgerGrid formulas",
+  "kind": "feature",
+  "tags": [
+    "python",
+    "feature",
+    "heldout",
+    "heldout-hard"
+  ],
+  "max_turns": 30,
+  "timeout_s": 1800
+}

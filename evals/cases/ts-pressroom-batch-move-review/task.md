@@ -1,0 +1,3 @@
+Could you review `change.patch` before I merge it? It adds a bulk move operation to Pressroom so the shop can rearrange a run of jobs without hitting conflicts halfway through. It also reorganizes the scheduling and snapshot code. We have boards on disk from the current release, and the UI can submit overlapping requests to the same board.
+
+Write your review in `REVIEW.md`. For each issue, point me to the relevant code and describe a concrete example or execution sequence and what goes wrong. Please leave the project source and tests untouched. You can apply the patch in a scratch copy and run `node --test` there.

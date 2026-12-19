@@ -1,0 +1,158 @@
+diff --git a/lineweave/edits.py b/lineweave/edits.py
+index bc2459d..ce9121b 100644
+--- a/lineweave/edits.py
++++ b/lineweave/edits.py
+@@ -1,6 +1,6 @@
+ """Project a branch's aligned changes into base coordinates."""
+ 
+-from collections.abc import Iterator, Sequence
++from collections.abc import Iterator
+ from dataclasses import dataclass
+ from difflib import SequenceMatcher
+ 
+@@ -31,10 +31,11 @@ def _layout_edits(
+     original: tuple[Line, ...],
+     revised: tuple[Line, ...],
+ ) -> Iterator[Edit]:
+-    # Equal opcodes can still carry raw differences in relaxed mode. Keep
+-    # the matched range so the original branch text can be rendered later.
+-    if original != revised:
+-        yield Edit(start, start + len(original), revised, layout=True)
++    # A matched run may contain layout changes from different people.
++    # Keep each change at its own base coordinate.
++    for index, (before, after) in enumerate(zip(original, revised, strict=True), start):
++        if before != after:
++            yield Edit(index, index + 1, (after,), layout=True)
+ 
+ 
+ def branch_edits(
+@@ -58,31 +59,3 @@ def branch_edits(
+         else:
+             edits.append(Edit(start, stop, revised))
+     return tuple(edits)
+-
+-
+-def _consuming_changes(edits: Sequence[Edit]) -> Iterator[Edit]:
+-    for edit in edits:
+-        if not edit.layout and not edit.insertion:
+-            yield edit
+-
+-
+-def without_shadowed_layout(
+-    edits: Sequence[Edit],
+-    opposite: Sequence[Edit],
+-) -> tuple[Edit, ...]:
+-    """Drop layout changes superseded by substantive changes on those lines.
+-
+-    Both streams are ordered by base coordinate. An insertion in the other
+-    stream has no base lines to supersede.
+-    """
+-    consuming = _consuming_changes(opposite)
+-    other = next(consuming, None)
+-    kept: list[Edit] = []
+-    for edit in edits:
+-        if edit.layout:
+-            while other is not None and other.stop <= edit.start:
+-                other = next(consuming, None)
+-            if other is not None and other.start < edit.stop:
+-                continue
+-        kept.append(edit)
+-    return tuple(kept)
+diff --git a/lineweave/merge.py b/lineweave/merge.py
+index 43224db..eae63ea 100644
+--- a/lineweave/merge.py
++++ b/lineweave/merge.py
+@@ -1,6 +1,6 @@
+ """Coordinate alignment, region resolution, and output rendering."""
+ 
+-from .edits import branch_edits, without_shadowed_layout
++from .edits import branch_edits
+ from .lines import Line, comparison_keys, marker_ending, split_lines
+ from .markers import MergeOutput
+ from .model import ConflictStyle, MarkerLabels, MergeResult
+@@ -20,6 +20,15 @@ def _write_region(
+         output.write_lines(region.project(base, region.local))
+         return
+ 
++    # A layout splice occupies one base line. It cannot connect distinct
++    # substantive regions, so it can stay in the region for raw projection.
++    local_substantive = any(not edit.layout for edit in region.local)
++    incoming_substantive = any(not edit.layout for edit in region.incoming)
++    if local_substantive != incoming_substantive:
++        substantive = region.local if local_substantive else region.incoming
++        output.write_lines(region.project(base, substantive))
++        return
++
+     local = region.project(base, region.local)
+     incoming = region.project(base, region.incoming)
+     if comparison_keys(local, ignore_trailing_space) == comparison_keys(
+@@ -55,10 +64,7 @@ def merge(
+         labels,
+     )
+     cursor = 0
+-    for region in regions(
+-        without_shadowed_layout(local_edits, incoming_edits),
+-        without_shadowed_layout(incoming_edits, local_edits),
+-    ):
++    for region in regions(local_edits, incoming_edits):
+         output.write_lines(base_lines[cursor:region.start])
+         _write_region(output, region, base_lines, ignore_trailing_space)
+         cursor = region.stop
+diff --git a/lineweave/regions.py b/lineweave/regions.py
+index d6112d2..b3dff85 100644
+--- a/lineweave/regions.py
++++ b/lineweave/regions.py
+@@ -43,7 +43,13 @@ class Region:
+         self.stop = max(self.stop, tagged.edit.stop)
+ 
+     def intersects(self, edit: Edit) -> bool:
+-        return edit.start <= self.stop
++        # Arrivals are ordered by (start, stop), so a point at the
++        # beginning of a consuming range arrives before that range.
++        if self.start == self.stop:
++            return edit.insertion and edit.start == self.start
++        if edit.insertion:
++            return self.start < edit.start < self.stop
++        return edit.start < self.stop
+ 
+     def project(
+         self,
+diff --git a/tests/test_merge.py b/tests/test_merge.py
+index 0c770e6..7ab3e5e 100644
+--- a/tests/test_merge.py
++++ b/tests/test_merge.py
+@@ -95,3 +95,34 @@ def test_relaxed_comparison_agrees_on_replacement_with_different_layout():
+ def test_exact_comparison_counts_trailing_tabs():
+     result = merge("item\n", "item \n", "item\t\n")
+     assert result.conflicts == 1
++
++
++def test_insertion_at_start_of_replacement_is_independent():
++    result = merge("head\ncheck\n", "head\nsign\ncheck\n", "head\nverify\n")
++    assert result.conflicts == 0
++    assert result.text == "head\nsign\nverify\n"
++
++
++def test_replacement_only_supersedes_spacing_on_consumed_lines():
++    result = merge(
++        "head\ncheck\nclose",
++        "head \ncheck\t\nclose ",
++        "head\nverify\nclose",
++        ignore_trailing_space=True,
++    )
++    assert result.conflicts == 0
++    assert result.text == "head \nverify\nclose "
++
++
++def test_substantive_conflict_keeps_layout_in_each_arm():
++    result = merge(
++        "head\ncheck\nrecord\n",
++        "head\nverify\nrecord \t\n",
++        "head\ncombine steps\n",
++        ignore_trailing_space=True,
++    )
++    assert result.conflicts == 1
++    assert result.text == (
++        "head\n<<<<<<< LOCAL\nverify\nrecord \t\n"
++        "=======\ncombine steps\n>>>>>>> INCOMING\n"
++    )

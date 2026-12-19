@@ -1,0 +1,12 @@
+{
+  "title": "Share the policy evaluator across AccessDesk entry points",
+  "kind": "refactor",
+  "tags": [
+    "python",
+    "refactor",
+    "heldout",
+    "heldout-hard"
+  ],
+  "max_turns": 30,
+  "timeout_s": 1800
+}

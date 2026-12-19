@@ -20,7 +20,7 @@ Realistic coding tasks with hidden checks, run against several **arms** (no skil
 | `opencode` | OpenCode, `opencode run` | `provider/model` from your config | `opencode.json` with the provider: any OpenAI-compatible endpoint, such as Ollama, LM Studio or llama.cpp's server |
 
 - **Credentials.** Make each file mode 600. `run.py agents` says which agents are ready. A sign-in that the CLI refreshes (Codex's `auth.json`, a `.gemini/` folder) is copied into each run and copied back, so those agents run one at a time.
-- **Rubric grading.** Four cases also have a rubric, graded by Claude whatever agent ran them, so those need a Claude token. Without one, pass `--judge-model none`: those cases are then scored on their script checks only, and cached apart from judged runs. Rubric checks never decide pass or fail, so pass rates stay comparable; scores on those four cases do not.
+- **Rubric grading.** Four cases also have a rubric, graded by one judge whatever agent ran them: Claude by default, so those need a Claude token. `--judge-agent agy --judge-model <name from agy models>` (or `codex`, `opencode`) grades with another provider's agent instead, so the grader need not share a provider with the agent under test; results are cached apart per judge. Without a judge, pass `--judge-model none`: those cases are then scored on their script checks only, and cached apart from judged runs. Rubric checks never decide pass or fail, so pass rates stay comparable; scores on those four cases do not.
 - **Extra flags.** `--effort` maps to each CLI's own reasoning-effort flag. `--agent-arg` passes anything else, repeatable. For example, Codex on a local model: `--agent codex --agent-arg=--oss --model <name>`.
 - **Local models.** The container must reach the endpoint: a server on the same machine is `http://host.docker.internal:<port>/v1` (the harness maps that name on Linux too), and it must listen on an address Docker can reach, not only 127.0.0.1 on Linux. The model needs tool calling and a context of 32k or more, because the agent CLIs' own instructions take 10-20k tokens. Small models run the harness, but finishing multi-step tasks is the hard part for them, which is what the suite measures.
 - **Counts across agents.** Tokens are counted the way each CLI reports them. Cost comes only from Claude Code and OpenCode. "Turns" counts model turns in Claude Code and tool calls elsewhere, so compare turns only within one agent.
@@ -51,6 +51,8 @@ python3 evals/harness/run.py run --arms vanilla --arm 'old=git:main|/daz-mode ' 
 python3 evals/harness/run.py run --agent codex --tag quick --runs 2     # the same arms on Codex
 python3 evals/harness/run.py report evals/results/<claude-run> evals/results/<codex-run>   # side by side
 python3 evals/harness/run.py report evals/results/<run>             # tables again
+python3 evals/harness/run.py report evals/results/<run> --tag heldout   # only the cases with a tag
+python3 evals/harness/run.py report evals/results/<run> --not-tag heldout   # leave those cases out
 python3 evals/harness/run.py report evals/results/<run> --base dzstack   # paired differences against dzstack, not the first arm
 ```
 

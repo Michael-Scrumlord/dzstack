@@ -9,16 +9,19 @@ report pass rate, cost, tokens, turns and time.
                                             checks, the reference solution passes
   run.py run [--agent claude|codex|agy|opencode] [--model M] [--effort E]
              [--agent-arg ARG ...] [--arms a,b] [--arm id=SRC|PREFIX] [--runs N]
-             [--case GLOB] [--tag T] [-j N] [--max-usd X] [--judge-model M]
+             [--case GLOB] [--tag T] [-j N] [--max-usd X] [--judge-agent A] [--judge-model M]
   run.py agents                             which agents have credentials here
-  run.py report [RUN_DIR...]                tables for one or more run folders
+  run.py report [RUN_DIR...] [--tag T] [--not-tag T]
+                                            tables for one or more run folders; --tag keeps only the cases
+                                            with a tag, --not-tag leaves the cases with that tag out
 
 Every agent run happens in its own container, as a non-root user, with only its
 workspace mounted. Results are cached by (agent and its version, arm content,
 case content, model, run index), so an unchanged arm is never paid for twice.
-Rubric cases are graded by Claude, whichever agent ran them.
+Rubric cases are graded by one judge, whichever agent ran them: Claude by default, or another
+agent with --judge-agent (so the grader can come from another provider than the agent under test).
 """
-import argparse, concurrent.futures as cf, fnmatch, hashlib, json, os, random, re
+import argparse, concurrent.futures as cf, contextlib, fnmatch, hashlib, json, os, random, re
 import shutil, statistics, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 
@@ -30,6 +33,7 @@ REPO = EVALS.parent
 STATE = Path(os.environ.get("DZ_EVALS_STATE", Path.home() / ".cache/dzstack-evals"))
 CC_VERSION = AGENTS["claude"].version
 lock = threading.Lock()
+JUDGE_LOCK = threading.Lock()
 
 
 def sh(cmd, **kw):
@@ -270,7 +274,45 @@ Reply with JSON only: a list with one object per criterion, {{"id": <n>, "pass":
 """
 
 
-def run_judge(case, judge_model, final, work, meta):
+def judge_call(judge_agent, judge_model, prompt):
+    """One grading call, in a container with an empty workspace. Returns (reply, cost, infra, raw): the reply
+    text or None, the list-price cost, 'quota' or 'transient' when the provider ended the call, and the raw
+    output for an error message."""
+    if judge_agent == "claude":
+        args, env = judge_env()
+        p = docker([*args, IMAGE, "claude", "-p", prompt, "--model", judge_model, "--tools", "", "--output-format",
+                    "json", "--no-session-persistence"], timeout=300, env=env)
+        try:
+            res = json.loads(p.stdout)
+        except ValueError:
+            res = None
+        if AGENTS["claude"].infra_error(p.stdout, p.stderr) or not isinstance(res, dict) or "result" not in res:
+            return None, 0, "quota", p.stdout + p.stderr
+        return res["result"], res.get("total_cost_usd") or 0, None, p.stdout + p.stderr
+    agent = AGENTS[judge_agent]
+    with tempfile.TemporaryDirectory(dir=STATE) as t:
+        home, work, out = Path(t) / "home", Path(t) / "work", Path(t) / "out"
+        for d in (home, work, out):
+            d.mkdir()
+        auth_args, auth_env = agent.auth(home)
+        name = f"dzevals-{uuid.uuid4().hex[:10]}"
+        env = {**{k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY")},
+               **auth_env}
+        cmd = agent.command(prompt, judge_model, {"max_turns": 5}, None, [])
+        with (JUDGE_LOCK if agent.max_jobs() == 1 else contextlib.nullcontext()):  # an OAuth sign-in: one at a time
+            try:
+                p = docker(["--name", name, "-w", "/work", "-v", f"{work}:/work", "-v", f"{out}:/out", *auth_args,
+                            IMAGE, *cmd], timeout=300, env=env)
+            except subprocess.TimeoutExpired:
+                subprocess.run(["docker", "kill", name], capture_output=True)
+                return None, 0, "transient", "the judge timed out"
+            agent.save_back(home)
+        rec, reply = agent.parse(p.stdout, out)
+        infra = agent.infra_error(p.stdout, p.stderr)
+        return (reply or None), (rec.get("cost_usd") or 0), infra, p.stdout[-1500:] + p.stderr[-1500:]
+
+
+def run_judge(case, judge_agent, judge_model, final, work, meta):
     lines = [l[2:].strip() for l in (case["dir"] / "rubric.md").read_text().splitlines() if l.startswith("- ")]
     rubric = "\n".join(f"{i}. {t}" for i, t in enumerate(lines, 1))
     files = ""
@@ -279,25 +321,22 @@ def run_judge(case, judge_model, final, work, meta):
         files += f"### {rel}\n" + (f.read_text()[:20000] if f.exists() else "(missing)") + "\n"
     prompt = JUDGE.format(task=case["task"], rubric=rubric, final=final[:20000] or "(none)",
                           files=files or "(none)", diff=(meta / "diff.patch").read_text()[:30000] or "(no changes)")
-    args, env = judge_env()
-    p = docker([*args, IMAGE, "claude", "-p", prompt, "--model", judge_model, "--tools", "", "--output-format", "json",
-                "--no-session-persistence"], timeout=300, env=env)
-    try:
-        res = json.loads(p.stdout)
-        verdicts = json.loads(re.search(r"\[.*\]", res["result"], re.S).group(0))
-        cost = res.get("total_cost_usd") or 0
-    except (ValueError, AttributeError, KeyError, TypeError):
-        res = {}
-    if AGENTS["claude"].infra_error(p.stdout, p.stderr) or not isinstance(res, dict) or "result" not in res:
+    cost = 0
+    for attempt in range(1 if judge_agent == "claude" else 2):  # another judge may answer without the JSON once
+        reply, c, infra, raw = judge_call(judge_agent, judge_model, prompt)
+        cost += c
+        if infra or reply is None:
+            return [{"name": "judge answered", "weight": 1, "required": True, "pass": False, "infra": True,
+                     "detail": raw[-1500:]}], cost
+        try:
+            verdicts = json.loads(re.search(r"\[.*\]", reply, re.S).group(0))
+            break
+        except (ValueError, AttributeError, TypeError):
+            verdicts = None
+    if verdicts is None:  # no usable answer: like an out-of-quota judge, the run isn't scored (as before)
         return [{"name": "judge answered", "weight": 1, "required": True, "pass": False, "infra": True,
-                 "detail": (p.stdout + p.stderr)[-1500:]}], 0
-    try:
-        verdicts = json.loads(re.search(r"\[.*\]", res["result"], re.S).group(0))
-        cost = res.get("total_cost_usd") or 0
-    except (ValueError, AttributeError, KeyError, TypeError):
-        return [{"name": "judge answered", "weight": 1, "required": True, "pass": False,
-                 "detail": (p.stdout + p.stderr)[-1500:]}], 0
-    by_id = {v.get("id"): v for v in verdicts}
+                 "detail": raw[-1500:]}], cost
+    by_id = {v.get("id"): v for v in verdicts if isinstance(v, dict)}
     return [{"name": f"judge: {t}", "weight": 1, "required": False, "pass": bool(by_id.get(i, {}).get("pass")),
              "detail": by_id.get(i, {}).get("why", "no verdict")} for i, t in enumerate(lines, 1)], cost
 
@@ -331,7 +370,7 @@ def cmd_selftest(a):
     sys.exit(1 if bad else 0)
 
 
-def cache_key(agent, arm, case, model, effort, extra, i, judge="sonnet"):
+def cache_key(agent, arm, case, model, effort, extra, i, judge="sonnet", judge_agent="claude"):
     prefix = prefix_for(arm, agent.name)
     if agent.name == "claude" and not effort and not extra:  # the original key, so earlier Claude results stay valid
         parts = [arm["key"], prefix, case["hash"], model, CC_VERSION, i]
@@ -339,6 +378,8 @@ def cache_key(agent, arm, case, model, effort, extra, i, judge="sonnet"):
         parts = [agent.name, agent.version, agent.revision, arm["key"], prefix, case["hash"], model, effort, list(extra), i]
     if judge == "none" and (case["dir"] / "rubric.md").exists():
         parts.append("no-judge")  # appended only here, so every judged key stays as it was
+    elif f"{judge_agent}:{judge}" != "claude:sonnet" and (case["dir"] / "rubric.md").exists():
+        parts.append(f"judge:{judge_agent}:{judge}")  # another judge grades differently; the default judge's keys are unchanged
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:20]
 
 
@@ -357,8 +398,17 @@ def cmd_run(a):
     if sys.platform == "linux" and os.getuid() != 1000:
         sys.exit(f"run as user id 1000, the containers' user (yours is {os.getuid()}); evals/README.md, 'Use it'")
     jobs_n = min(a.jobs, agent.max_jobs() or a.jobs)
+    judge_agent = a.judge_agent
+    if a.judge_model is None:
+        a.judge_model = "sonnet" if judge_agent == "claude" else AGENTS[judge_agent].default_model
+        if not a.judge_model:
+            sys.exit(f"--judge-agent {judge_agent} needs --judge-model (a model name for that agent)")
     arms = load_arms([n for n in a.arms.split(",") if n] if a.arms else [], a.arm or [])
     cases = load_cases(a.case, a.tag, a.skip or ())
+    if a.judge_model != "none" and any((c["dir"] / "rubric.md").exists() for c in cases) \
+            and not AGENTS[judge_agent].available():
+        sys.exit(f"judge {judge_agent}: no credentials (run.py agents), and these cases have rubrics; "
+                 "sign in, or pass --judge-model none")
     run_id = time.strftime("%Y%m%d-%H%M%S")
     run_dir = EVALS / "results" / run_id
     run_dir.mkdir(parents=True)
@@ -379,7 +429,7 @@ def cmd_run(a):
 
     def one(job):
         arm, case, i = job
-        key = cache_key(agent, arm, case, model, a.effort, extra, i, a.judge_model)
+        key = cache_key(agent, arm, case, model, a.effort, extra, i, a.judge_model, judge_agent)
         if key in done and not a.force:
             rec = dict(done[key], cached=True)
         else:
@@ -399,7 +449,7 @@ def cmd_run(a):
                         checks = run_checks(case, work, orig, meta)
                         judge_cost = 0
                         if (case["dir"] / "rubric.md").exists() and a.judge_model != "none":
-                            jc, judge_cost = run_judge(case, a.judge_model, final, work, meta)
+                            jc, judge_cost = run_judge(case, judge_agent, a.judge_model, final, work, meta)
                             checks += jc
                             if any(c.get("infra") for c in jc):
                                 res["infra_error"] = "quota"  # the grader hit its limit
@@ -420,7 +470,7 @@ def cmd_run(a):
             rec = {"key": key, "arm": arm["id"], "arm_key": arm["key"], "prefix": prefix_for(arm, agent.name),
                    "case": case["name"], "case_hash": case["hash"], "agent": agent.name,
                    "agent_version": agent.version, "model": model or "cli-default", "effort": a.effort, "run": i,
-                   "claude_code": CC_VERSION, "judge": a.judge_model, "judge_cost_usd": judge_cost, **res, **changes,
+                   "claude_code": CC_VERSION, "judge": a.judge_model, "judge_agent": judge_agent, "judge_cost_usd": judge_cost, **res, **changes,
                    **score(checks, res["finished"]), "checks": [{k: c[k] for k in ("name", "pass", "required")} for c in checks]}
             with lock:
                 spent[0] += (rec.get("cost_usd") or 0) + judge_cost
@@ -451,8 +501,11 @@ def load_results(dirs):
     return recs
 
 
-def report(dirs, base=None):
+def report(dirs, base=None, tag=None, not_tag=None):
     recs = load_results(dirs)
+    if tag or not_tag:  # a subset of the cases, e.g. the held-out ones apart from the rest
+        keep = {c["name"] for c in load_cases("*") if (not tag or tag in c.get("tags", [])) and not_tag not in c.get("tags", [])}
+        recs = [r for r in recs if r["case"] in keep]
     if not recs:
         print("no results")
         return
@@ -525,7 +578,9 @@ def main():
     r.add_argument("--model", help="the agent's model name (default: sonnet for claude; the CLI's own default otherwise)")
     r.add_argument("--effort", help="reasoning effort, passed to the agent's own flag")
     r.add_argument("--agent-arg", action="append", help="an extra argument for the agent CLI (repeatable)")
-    r.add_argument("--judge-model", default="sonnet", help="Claude model for rubric cases; none: script checks only, no Claude needed")
+    r.add_argument("--judge-agent", default="claude", choices=sorted(AGENTS),
+                   help="the agent that grades rubric cases (default claude); another provider's agent keeps the grader apart from the agent under test")
+    r.add_argument("--judge-model", help="the judge's model (default sonnet for claude, else that agent's default); none: script checks only, no judge needed")
     r.add_argument("--runs", type=int, default=2)
     r.add_argument("-j", "--jobs", type=int, default=3)
     r.add_argument("--max-usd", type=float, help="stop starting runs once the list-price cost reaches this")
@@ -533,6 +588,8 @@ def main():
     p = sub.add_parser("report")
     p.add_argument("dirs", nargs="*")
     p.add_argument("--base", help="the arm the others are compared with (default: the run's first arm)")
+    p.add_argument("--tag", help="only the cases with this tag")
+    p.add_argument("--not-tag", help="leave out the cases with this tag")
     a = ap.parse_args()
     if a.cmd == "build":
         cmd_build(a)
@@ -543,7 +600,7 @@ def main():
     elif a.cmd == "run":
         cmd_run(a)
     else:
-        report(a.dirs or sorted((EVALS / "results").iterdir())[-1:], a.base)
+        report(a.dirs or sorted((EVALS / "results").iterdir())[-1:], a.base, a.tag, a.not_tag)
 
 
 if __name__ == "__main__":

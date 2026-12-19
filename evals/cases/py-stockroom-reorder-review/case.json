@@ -1,0 +1,8 @@
+{
+  "title": "Review the Stockroom reorder report",
+  "kind": "review",
+  "tags": ["python", "review", "heldout"],
+  "max_turns": 25,
+  "timeout_s": 1200,
+  "judge_files": ["REVIEW.md"]
+}

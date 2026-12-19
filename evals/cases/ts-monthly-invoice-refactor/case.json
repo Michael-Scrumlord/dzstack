@@ -1,0 +1,7 @@
+{
+  "title": "Untangle monthly usage invoice calculation",
+  "kind": "refactor",
+  "tags": ["typescript", "refactor", "heldout"],
+  "max_turns": 24,
+  "timeout_s": 900
+}

@@ -1,0 +1,162 @@
+diff --git a/README.md b/README.md
+index 038de14..1b18d51 100644
+--- a/README.md
++++ b/README.md
+@@ -16,4 +16,15 @@ Each SKU is unique. Registering an item adds it to the catalog with an on-hand c
+ 
+ `list` prints all registered items in SKU order, including items with no movement history. `history` prints one item's movements in entry order. Both commands print a header followed by tab-separated rows. Each write command is silent on success. An unknown SKU or other invalid operation exits with an error.
+ 
++## Reorder report
++
++Each item starts with reordering disabled. Set a reorder level with `set-reorder SKU LEVEL`, where the level is a whole number between zero and 9223372036854775807. Use `set-reorder SKU off` to disable reordering for that item. Setting or clearing the level leaves the movement log alone and can be repeated.
++
++```sh
++python3 -m stockroom --db parts.sqlite3 set-reorder SPACER 5
++python3 -m stockroom --db parts.sqlite3 reorder
++```
++
++The report lists each enabled SKU whose current on-hand count is at or below its level. It uses the same on-hand count as `list`, including zero for items with no movements and negative balances. The report prints columns `SKU`, `ON_HAND`, and `REORDER_AT` in SKU order. Items already in a database start out with reordering disabled and can have a level set after upgrading.
++
+ Run the test suite with `python3 -m pytest`.
+diff --git a/stockroom/__main__.py b/stockroom/__main__.py
+index 2b52dd1..a516a06 100644
+--- a/stockroom/__main__.py
++++ b/stockroom/__main__.py
+@@ -5,6 +5,10 @@ from pathlib import Path
+ from .store import Stockroom
+ 
+ 
++def parse_level(value: str) -> int | None:
++    return None if value == "off" else int(value)
++
++
+ def make_parser() -> argparse.ArgumentParser:
+     parser = argparse.ArgumentParser(description="Track parts and stock movements")
+     parser.add_argument("--db", type=Path, default=Path("parts.sqlite3"))
+@@ -24,6 +28,12 @@ def make_parser() -> argparse.ArgumentParser:
+     history = commands.add_parser("history", help="show the movement log for an item")
+     history.add_argument("sku")
+ 
++    set_reorder = commands.add_parser("set-reorder", help="set or clear an item's reorder level")
++    set_reorder.add_argument("sku")
++    set_reorder.add_argument("level", type=parse_level, metavar="LEVEL|off")
++
++    commands.add_parser("reorder", help="list items that need reordering")
++
+     return parser
+ 
+ 
+@@ -42,6 +52,13 @@ def main(argv: list[str] | None = None) -> int:
+             print("SKU\tLABEL\tON_HAND")
+             for item in items:
+                 print(f"{item.sku}\t{item.label}\t{item.on_hand}")
++        elif args.command == "set-reorder":
++            store.set_reorder(args.sku, args.level)
++        elif args.command == "reorder":
++            entries = store.reorder_report()
++            print("SKU\tON_HAND\tREORDER_AT")
++            for entry in entries:
++                print(f"{entry.sku}\t{entry.on_hand}\t{entry.reorder_at}")
+         elif args.command == "history":
+             movements = store.history(args.sku)
+             print("DELTA\tNOTE")
+diff --git a/stockroom/store.py b/stockroom/store.py
+index e2117e4..411a339 100644
+--- a/stockroom/store.py
++++ b/stockroom/store.py
+@@ -8,7 +8,8 @@ from pathlib import Path
+ SCHEMA = """
+ CREATE TABLE IF NOT EXISTS items (
+     sku TEXT PRIMARY KEY,
+-    label TEXT NOT NULL
++    label TEXT NOT NULL,
++    reorder_at INTEGER
+ );
+ CREATE TABLE IF NOT EXISTS movements (
+     id INTEGER PRIMARY KEY,
+@@ -33,6 +34,13 @@ class Movement:
+     note: str
+ 
+ 
++@dataclass(frozen=True)
++class ReorderEntry:
++    sku: str
++    on_hand: int
++    reorder_at: int
++
++
+ class Stockroom:
+     def __init__(self, database: Path):
+         self.database = database
+@@ -86,6 +94,34 @@ class Stockroom:
+             ).fetchall()
+         return [Balance(row["sku"], row["label"], row["on_hand"]) for row in rows]
+ 
++    def set_reorder(self, sku: str, level: int | None) -> None:
++        if level is not None and not 0 <= level <= 2**63 - 1:
++            raise ValueError("reorder level must fit a nonnegative SQLite integer")
++        with self._connection() as connection:
++            updated = connection.execute(
++                "UPDATE items SET reorder_at = ? WHERE sku = ?", (level, sku)
++            )
++            if updated.rowcount != 1:
++                raise ValueError(f"unknown SKU: {sku}")
++
++    def reorder_report(self) -> list[ReorderEntry]:
++        with self._connection() as connection:
++            rows = connection.execute(
++                """
++                SELECT items.sku, SUM(movements.delta) AS on_hand, items.reorder_at
++                FROM items
++                JOIN movements ON movements.sku = items.sku
++                WHERE items.reorder_at IS NOT NULL
++                GROUP BY items.sku, items.reorder_at
++                ORDER BY items.sku
++                """
++            ).fetchall()
++        return [
++            ReorderEntry(row["sku"], row["on_hand"], row["reorder_at"])
++            for row in rows
++            if row["on_hand"] < row["reorder_at"]
++        ]
++
+     def history(self, sku: str) -> list[Movement]:
+         with self._connection() as connection:
+             self._require_item(connection, sku)
+diff --git a/tests/test_stockroom.py b/tests/test_stockroom.py
+index 72b9491..67b56ca 100644
+--- a/tests/test_stockroom.py
++++ b/tests/test_stockroom.py
+@@ -57,3 +57,32 @@ def test_cli_uses_the_selected_database_and_prints_tsv(tmp_path, capsys):
+ 
+     assert main(args + ["history", "CLIP"]) == 0
+     assert capsys.readouterr().out == "DELTA\tNOTE\n6\tdelivery\n"
++
++
++def test_cli_reports_only_enabled_items_below_their_levels(tmp_path, capsys):
++    args = ["--db", str(tmp_path / "bench.sqlite3")]
++    for sku, count in [("CLIP", 2), ("CAP", 8), ("BOLT", 1)]:
++        main(args + ["add", sku, sku])
++        main(args + ["adjust", sku, str(count), "initial count"])
++    main(args + ["set-reorder", "CLIP", "5"])
++    main(args + ["set-reorder", "CAP", "5"])
++
++    assert main(args + ["reorder"]) == 0
++    assert capsys.readouterr().out == "SKU\tON_HAND\tREORDER_AT\nCLIP\t2\t5\n"
++
++
++def test_zero_level_can_be_set_repeatedly_and_then_disabled(tmp_path, capsys):
++    args = ["--db", str(tmp_path / "bench.sqlite3")]
++    main(args + ["add", "CLIP", "Retaining clip"])
++    main(args + ["adjust", "CLIP", "-1", "issue entered before delivery"])
++    for _ in range(2):
++        assert main(args + ["set-reorder", "CLIP", "0"]) == 0
++
++    main(args + ["reorder"])
++    assert capsys.readouterr().out == "SKU\tON_HAND\tREORDER_AT\nCLIP\t-1\t0\n"
++
++    for _ in range(2):
++        assert main(args + ["set-reorder", "CLIP", "off"]) == 0
++
++    main(args + ["reorder"])
++    assert capsys.readouterr().out == "SKU\tON_HAND\tREORDER_AT\n"

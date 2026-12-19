@@ -1,0 +1,7 @@
+{
+  "title": "Sort table exports by multiple columns",
+  "kind": "feature",
+  "tags": ["typescript", "feature", "heldout"],
+  "max_turns": 30,
+  "timeout_s": 900
+}

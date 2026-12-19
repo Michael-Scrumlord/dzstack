@@ -1,0 +1,8 @@
+{
+  "title": "A free appointment window with no bookable start",
+  "kind": "no-change",
+  "tags": ["typescript", "no-change", "heldout"],
+  "max_turns": 16,
+  "timeout_s": 600,
+  "judge_files": ["REPLY.md"]
+}

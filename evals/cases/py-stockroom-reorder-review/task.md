@@ -1,0 +1,3 @@
+Could you review `change.patch` before I merge it? It adds per-item reorder thresholds and a report to our parts counter. The patch includes the intended behavior in the README. A few shops already use this tool, and they'll keep using their existing database files after the upgrade.
+
+Put your findings in `REVIEW.md`. For each issue, tell me what would trigger it and what the operator would see. Please leave the project source, tests, and proposed patch as they are. If you want to try the change, apply it in a scratch copy. The project's tests run with `python3 -m pytest` from the project root.

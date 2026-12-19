@@ -1,0 +1,59 @@
+diff --git a/src/headers.ts b/src/headers.ts
+index f11b4f1..3ae594c 100644
+--- a/src/headers.ts
++++ b/src/headers.ts
+@@ -8,17 +8,30 @@ export type ResponseHeaders = Record<string, string | string[]>;
+ 
+ export type HeaderLayer = ReadonlyMap<string, HeaderValue>;
+ 
++const invalidNameCharacter = /[^!#$%&'*+.^_`|~0-9A-Za-z-]/;
++const invalidValueCharacter = /[^\t\x20-\x7e\x80-\xff]/;
++
+ function normalizeName(name: string): string {
+-  return name.trim().toLowerCase();
++  if (name.length === 0 || invalidNameCharacter.test(name)) {
++    throw new TypeError('Invalid response header name');
++  }
++  return name.toLowerCase();
++}
++
++function normalizeString(value: string): string {
++  if (invalidValueCharacter.test(value)) {
++    throw new TypeError('Invalid response header value');
++  }
++  return value.trim();
+ }
+ 
+ function normalizeValue(value: HeaderValue): HeaderValue {
+   if (typeof value === 'string') {
+-    return value.trim();
++    return normalizeString(value);
+   }
+ 
+   // Arrays describe repeated fields, so normalize each member independently.
+-  return value.map((item) => item.trim());
++  return value.map(normalizeString);
+ }
+ 
+ export function normalizeHeaders(input: HeaderInput = {}): HeaderLayer {
+diff --git a/test/header-validation.test.ts b/test/header-validation.test.ts
+new file mode 100644
+index 0000000..d4c27fe
+--- /dev/null
++++ b/test/header-validation.test.ts
+@@ -0,0 +1,15 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { createResponder } from '../src/index.ts';
++
++test('rejects a trailing newline in a repeated header value before trimming', () => {
++  assert.throws(() => createResponder().text('ready', {
++    headers: { 'Set-Cookie': ['view=compact', 'sort=name\n'] },
++  }));
++});
++
++test('rejects a malformed header name before a matching name can replace it', () => {
++  assert.throws(() => createResponder().json({}, {
++    headers: { 'X-Report ': 'inventory', 'x-report': 'stock' },
++  }));
++});

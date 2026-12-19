@@ -1,0 +1,7 @@
+{
+  "title": "Speed up revision feed compaction",
+  "kind": "perf",
+  "tags": ["python", "perf", "heldout"],
+  "max_turns": 30,
+  "timeout_s": 1800
+}

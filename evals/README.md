@@ -106,3 +106,10 @@ Rules that keep the comparison fair:
 - The task states the behavior a hidden check verifies, or the fixture's README or code documents it. No hidden check tests something a careful engineer couldn't know.
 - The task never names a method that one arm teaches ("write a failing test first", "use TDD", "prove it"). Checks reward the outcome, such as a regression test that fails on the original code, never the wording.
 - Required checks cover correctness. Non-required checks cover craft: a regression test, scope, diff size, the quality of the explanation.
+
+## Held-out cases
+
+The 20 original cases were used to write the 2026-11-03 rules, so a gain on them is partly the rules fitting them. The cases tagged `heldout` are a second set for checking that a pack generalizes:
+- They were written by a model from another provider (OpenAI Codex, GPT-6.2 Sol, high effort), one case per call, from this README's case format, `harness/lib.sh` and a kind and language per case. It had never seen dzstack's skills (its home folder was empty of skills, checked by asking it to list them) or the original cases. Their hidden checks follow each case's stated spec, not the reference solution.
+- Two were revised by the same model after `selftest` rejected them (the refactor and no-change cases had no required check that fails on the fixture). A reviewer read each case for checks a different correct solution could fail.
+- Report them apart: `report <run> --tag heldout` and `report <run> --not-tag heldout`. Run a frozen pack on them once. A rule written from what they show makes them dev cases, and a fresh set is needed before claiming a gain.

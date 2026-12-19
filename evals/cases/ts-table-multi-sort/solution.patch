@@ -1,0 +1,154 @@
+diff --git a/src/index.ts b/src/index.ts
+index 1844a78..e95825a 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -2,4 +2,4 @@ export { renderCsv } from './csv.ts';
+ export { renderMarkdown } from './markdown.ts';
+ export type { CsvOptions } from './csv.ts';
+ export type { MarkdownOptions } from './markdown.ts';
+-export type { Alignment, Cell, Column, Row, TableOptions } from './table.ts';
++export type { Alignment, Cell, Column, Row, SortEntry, TableOptions } from './table.ts';
+diff --git a/src/table.ts b/src/table.ts
+index a94c1d9..c4b75ed 100644
+--- a/src/table.ts
++++ b/src/table.ts
+@@ -11,9 +11,15 @@ export interface Column<R extends Row> {
+   format?: (value: PresentCell, row: R) => string;
+ }
+ 
++export interface SortEntry {
++  key: string;
++  direction?: 'asc' | 'desc';
++}
++
+ export interface TableOptions<R extends Row> {
+   columns: readonly Column<R>[];
+   emptyCell?: string;
++  sortBy?: readonly SortEntry[];
+ }
+ 
+ export interface TableColumn {
+@@ -26,34 +32,75 @@ export interface Table {
+   body: string[][];
+ }
+ 
+-function validateColumns<R extends Row>(columns: readonly Column<R>[]): void {
+-  const seen = new Set<string>();
+-  for (const column of columns) {
+-    if (seen.has(column.key)) {
+-      throw new Error(`Duplicate column: ${column.key}`);
++function indexColumns<R extends Row>(columns: readonly Column<R>[]): Map<string, number> {
++  const indexes = new Map<string, number>();
++  for (const [index, { key }] of columns.entries()) {
++    if (indexes.has(key)) {
++      throw new Error(`Duplicate column: ${key}`);
+     }
+-    seen.add(column.key);
++    indexes.set(key, index);
+   }
++  return indexes;
+ }
+ 
+ function readCell<R extends Row>(row: R, column: Column<R>): Cell {
+   return column.value ? column.value(row) : row[column.key];
+ }
+ 
+-function renderCell<R extends Row>(row: R, column: Column<R>, emptyCell: string): string {
+-  const value = readCell(row, column);
++function renderCell<R extends Row>(row: R, column: Column<R>, value: Cell, emptyCell: string): string {
+   if (value === null || value === undefined) {
+     return emptyCell;
+   }
+   return column.format ? column.format(value, row) : String(value);
+ }
+ 
++function compareCells(left: Cell, right: Cell, direction: SortEntry['direction']): number {
++  if (left == null) {
++    return right == null ? 0 : 1;
++  }
++  if (right == null) {
++    return -1;
++  }
++
++  const order = left < right ? -1 : left > right ? 1 : 0;
++  return direction === 'desc' ? -order : order;
++}
++
+ export function buildTable<R extends Row>(rows: readonly R[], options: TableOptions<R>): Table {
+-  const { columns, emptyCell = '' } = options;
+-  validateColumns(columns);
++  const { columns, emptyCell = '', sortBy = [] } = options;
++  const indexes = indexColumns(columns);
++  const headers = columns.map(({ key, label, align }) => ({ label: label ?? key, align }));
++  if (sortBy.length === 0) {
++    return {
++      columns: headers,
++      body: rows.map((row) => columns.map((column) =>
++        renderCell(row, column, readCell(row, column), emptyCell))),
++    };
++  }
++
++  const rules = sortBy.map(({ key, direction }) => {
++    const index = indexes.get(key);
++    if (index === undefined) {
++      throw new Error(`Unknown sort column: ${key}`);
++    }
++    return { index, direction };
++  });
++  const sortedRows = rows.map((row) => ({
++    row, values: columns.map((column) => readCell(row, column)),
++  }));
++  sortedRows.sort((left, right) => {
++    for (const { index, direction } of rules) {
++      const order = compareCells(left.values[index], right.values[index], direction);
++      if (order !== 0) {
++        return order;
++      }
++    }
++    return 0;
++  });
+ 
+   return {
+-    columns: columns.map(({ key, label, align }) => ({ label: label ?? key, align })),
+-    body: rows.map((row) => columns.map((column) => renderCell(row, column, emptyCell))),
++    columns: headers,
++    body: sortedRows.map(({ row, values }) => columns.map((column, index) =>
++      renderCell(row, column, values[index], emptyCell))),
+   };
+ }
+diff --git a/test/export.test.ts b/test/export.test.ts
+index 41e4963..5466d77 100644
+--- a/test/export.test.ts
++++ b/test/export.test.ts
+@@ -67,3 +67,31 @@ test('duplicate column keys are rejected', () => {
+   assert.throws(() => renderCsv([], options));
+   assert.throws(() => renderMarkdown([], options));
+ });
++
++test('exports sort computed stock before formatting and keep missing stock last', () => {
++  const rows = [
++    { sku: 'unknown', stock: null },
++    { sku: 'few', stock: 2 },
++    { sku: 'many', stock: 10 },
++    { sku: 'still-few', stock: 2 },
++  ];
++  const options = {
++    columns: [
++      { key: 'sku' },
++      {
++        key: 'free',
++        value: (row: (typeof rows)[number]) => row.stock,
++        format: (value: string | number | boolean) => `${value} units`,
++      },
++    ],
++    sortBy: [{ key: 'free', direction: 'desc' }] as const,
++    emptyCell: 'unknown',
++  };
++  assert.equal(renderCsv(rows, options), [
++    'sku,free', 'many,10 units', 'few,2 units', 'still-few,2 units', 'unknown,unknown',
++  ].join('\n'));
++  assert.equal(renderMarkdown(rows, options), [
++    '| sku | free |', '| --- | --- |', '| many | 10 units |', '| few | 2 units |',
++    '| still-few | 2 units |', '| unknown | unknown |',
++  ].join('\n'));
++});

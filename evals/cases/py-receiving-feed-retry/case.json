@@ -1,0 +1,8 @@
+{
+  "title": "Explain a duplicate receipt after a feed retry",
+  "kind": "question",
+  "tags": ["python", "question", "heldout"],
+  "max_turns": 20,
+  "timeout_s": 900,
+  "judge_files": ["ANSWER.md"]
+}

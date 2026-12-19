@@ -1,0 +1,92 @@
+diff --git a/src/keyed-queue.ts b/src/keyed-queue.ts
+index 81dcc18..56f41e7 100644
+--- a/src/keyed-queue.ts
++++ b/src/keyed-queue.ts
+@@ -24,7 +24,7 @@ interface Job<T> {
+   reject: (reason: unknown) => void;
+   retriesLeft: number;
+   retryDelayMs: number;
+-  state: 'waiting' | 'running' | 'backoff' | 'settled';
++  state: 'waiting' | 'running' | 'canceling' | 'backoff' | 'settled';
+   controller?: AbortController;
+   cancelRetry?: () => void;
+ }
+@@ -120,11 +120,12 @@ export class KeyedQueue<T> {
+   }
+ 
+   #finishAttempt(job: Job<T>, outcome: Outcome<T>): void {
+-    if (job.state !== 'running') return;
+     this.#running.delete(job);
+     job.controller = undefined;
+ 
+-    if (outcome.ok) {
++    if (job.state === 'canceling') {
++      this.#retire(job);
++    } else if (outcome.ok) {
+       this.#retire(job);
+       job.resolve(outcome.value);
+     } else if (job.retriesLeft > 0) {
+@@ -143,19 +144,23 @@ export class KeyedQueue<T> {
+   }
+ 
+   #cancel(job: Job<T>): boolean {
+-    if (job.state === 'settled') return false;
++    if (job.state === 'settled' || job.state === 'canceling') return false;
+ 
+     const error = new DOMException('Import canceled', 'AbortError');
+-    job.cancelRetry?.();
+-    this.#retire(job);
+-    job.controller?.abort(error);
++    if (job.state === 'running') {
++      // The worker retains its slot and lane until #finishAttempt runs.
++      job.state = 'canceling';
++      job.controller?.abort(error);
++    } else {
++      job.cancelRetry?.();
++      this.#retire(job);
++    }
+     job.reject(error);
+     return true;
+   }
+ 
+   #retire(job: Job<T>): void {
+     job.state = 'settled';
+-    this.#running.delete(job);
+ 
+     const lane = this.#lanes.get(job.key)!;
+     lane.splice(lane.indexOf(job), 1);
+diff --git a/test/queue.test.ts b/test/queue.test.ts
+index b7aded6..be6e4c6 100644
+--- a/test/queue.test.ts
++++ b/test/queue.test.ts
+@@ -139,3 +139,30 @@ test('the last failed attempt rejects with the worker error', async () => {
+   await queue.whenIdle();
+   assert.equal(job.cancel(), false);
+ });
++
++test('a canceled worker occupies its slot until cleanup settles', async () => {
++  const queue = new KeyedQueue<number>({ concurrency: 1 });
++  const started = Promise.withResolvers<void>();
++  const cleanup = Promise.withResolvers<number>();
++  const first = queue.enqueue('acme', () => {
++    started.resolve();
++    return cleanup.promise;
++  });
++  await started.promise;
++
++  let secondStarted = false;
++  const second = queue.enqueue('birch', () => {
++    secondStarted = true;
++    return 2;
++  });
++
++  const canceled = assert.rejects(first.result, { name: 'AbortError' });
++  assert.equal(first.cancel(), true);
++  await canceled;
++  await nextTurn();
++  assert.equal(secondStarted, false);
++
++  cleanup.resolve(1);
++  assert.equal(await second.result, 2);
++  await queue.whenIdle();
++});

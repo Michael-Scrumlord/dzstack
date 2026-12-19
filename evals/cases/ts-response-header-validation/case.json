@@ -1,0 +1,7 @@
+{
+  "title": "Reject invalid response headers in Relay Replies",
+  "kind": "security",
+  "tags": ["typescript", "security", "heldout"],
+  "max_turns": 24,
+  "timeout_s": 900
+}

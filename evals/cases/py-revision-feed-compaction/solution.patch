@@ -1,0 +1,78 @@
+diff --git a/revision_feed/__init__.py b/revision_feed/__init__.py
+index e7d9d1d..c8e7d0f 100644
+--- a/revision_feed/__init__.py
++++ b/revision_feed/__init__.py
+@@ -1,6 +1,6 @@
+ """Compact catalog records by key and revision."""
+ 
+-from collections.abc import Hashable, Iterable, Sequence
++from collections.abc import Hashable, Iterable
+ from dataclasses import dataclass
+ 
+ __all__ = ["Record", "compact"]
+@@ -15,24 +15,16 @@ class Record:
+     value: str | None
+ 
+ 
+-def _find_position(records: Sequence[Record], key: Hashable) -> int | None:
+-    for position, record in enumerate(records):
+-        if record.key is key or record.key == key:
+-            return position
+-    return None
+-
+-
+ def compact(records: Iterable[Record]) -> list[Record]:
+     """Keep the latest revision for each key, in first-appearance order.
+ 
+     The last record wins on ties. Keep tombstones so the compacted feed can
+     still be replayed against an older copy of the catalog.
+     """
+-    winners: list[Record] = []
++    # Replacing a dictionary entry preserves its first insertion position.
++    winners: dict[Hashable, Record] = {}
+     for record in records:
+-        position = _find_position(winners, record.key)
+-        if position is None:
+-            winners.append(record)
+-        elif record.revision >= winners[position].revision:
+-            winners[position] = record
+-    return winners
++        previous = winners.get(record.key)
++        if previous is None or record.revision >= previous.revision:
++            winners[record.key] = record
++    return list(winners.values())
+diff --git a/tests/test_revision_feed.py b/tests/test_revision_feed.py
+index cd73191..0af838e 100644
+--- a/tests/test_revision_feed.py
++++ b/tests/test_revision_feed.py
+@@ -20,6 +20,30 @@ def test_compact_accepts_a_generator():
+     assert compact(records) == [Record("desk", 3, "Desk")]
+ 
+ 
++def test_compact_uses_bounded_key_comparisons_for_distinct_keys():
++    comparisons = 0
++
++    class CatalogKey:
++        def __init__(self, number):
++            self.number = number
++
++        def __hash__(self):
++            return self.number
++
++        def __eq__(self, other):
++            nonlocal comparisons
++            if not isinstance(other, CatalogKey):
++                return NotImplemented
++            comparisons += 1
++            return self.number == other.number
++
++    size = 200
++    feed = (Record(CatalogKey(number), 1, "Item") for number in range(size))
++    result = compact(feed)
++    assert [record.key.number for record in result] == list(range(size))
++    assert comparisons <= 10 * size
++
++
+ def test_read_records_skips_blank_lines():
+     stream = StringIO('\n{"key":"desk","revision":1,"value":"Desk","region":"west"}\n')
+     assert list(read_records(stream)) == [Record("desk", 1, "Desk")]

@@ -1,0 +1,20 @@
+diff --git a/ANSWER.md b/ANSWER.md
+new file mode 100644
+index 0000000..6dc62dd
+--- /dev/null
++++ b/ANSWER.md
+@@ -0,0 +1,14 @@
++# Why R4 is duplicated
++
++`export_receipts` loads the saved checkpoint, and `page_after` selects entries with higher sequence numbers. At page size 2, the exporter writes R2 and R3 and saves the checkpoint at R3. On the next page, `append_page` writes R4, then the dock-name lookup for R5 raises before its row can be written. Closing the CSV stream flushes the R4 row. The save for that page is reached only when `append_page` returns successfully, so the checkpoint stays at R3.
++
++The retry loads the updated dock names and starts after R3. The checkpoint determines which journal entries are selected, and the writer appends them to the existing CSV. The journal's single R4 entry therefore produces a second CSV row. The retry writes the remaining receipts and saves the checkpoint at R7.
++
++At page size 3, R2 through R4 complete a page and advance the checkpoint to R4. R5 fails on the first row of the next page, so that page has yet to contribute any rows to the CSV. The retry starts at R5 and appends R5 through R7 once.
++
++| Page size | Run | CSV receipt IDs in order | Checkpoint |
++| --- | --- | --- | --- |
++| 2 | Failed export | R1, R2, R3, R4 | R3 |
++| 2 | Successful retry | R1, R2, R3, R4, R4, R5, R6, R7 | R7 |
++| 3 | Failed export | R1, R2, R3, R4 | R4 |
++| 3 | Successful retry | R1, R2, R3, R4, R5, R6, R7 | R7 |

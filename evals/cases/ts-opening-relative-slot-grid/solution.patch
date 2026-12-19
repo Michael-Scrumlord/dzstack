@@ -1,0 +1,11 @@
+diff --git a/REPLY.md b/REPLY.md
+new file mode 100644
+index 0000000..b1a53b0
+--- /dev/null
++++ b/REPLY.md
+@@ -0,0 +1,5 @@
++The `null` result is expected. `freeWindows` shows the continuous 09:45–10:15 gap, and an appointment can end exactly at closing.
++
++`findSlot` counts 15-minute steps from the 09:10 opening. The starts around the end of the busy period are 09:40 and 09:55. The first available start on that grid is 09:55, which puts the end at 10:25.
++
++Keep the opening hours and busy period as they are and pass `{ durationMinutes: 30, stepMinutes: 5 }`. That grid includes 09:45, so `findSlot` returns 09:45–10:15.

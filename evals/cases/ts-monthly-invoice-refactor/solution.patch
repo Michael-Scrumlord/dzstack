@@ -1,0 +1,155 @@
+diff --git a/src/invoice.ts b/src/invoice.ts
+index 3b1dda7..0bbdcf8 100644
+--- a/src/invoice.ts
++++ b/src/invoice.ts
+@@ -48,94 +48,78 @@ function daysInPeriod(period: string): number {
+   return date.getUTCDate();
+ }
+ 
++function priceLine(entry: Activity, monthDays: number, taxStatus: TaxStatus): InvoiceLine {
++  const tariff = tariffs[entry.meter];
++  const fullAmount = tariff.centsPerUnit * entry.quantity;
++  const activeDays = entry.activeDays ?? monthDays;
++  const amount = Math.round((fullAmount * activeDays) / monthDays);
++  const tax = taxStatus === 'domestic' && tariff.taxable
++    ? Math.round(amount * domesticTaxRate)
++    : 0;
++  const isCredit = entry.kind !== 'charge';
++
++  return {
++    id: entry.id,
++    kind: entry.kind,
++    meter: entry.meter,
++    description: isCredit ? tariff.description + ' credit' : tariff.description,
++    // Subtraction keeps zero-valued credit rows at positive zero.
++    amountCents: isCredit ? 0 - amount : amount,
++    taxCents: isCredit ? 0 - tax : tax,
++  };
++}
++
++function settleBalance(totalCents: number, openingCreditCents: number) {
++  if (totalCents > 0) {
++    const creditAppliedCents = Math.min(openingCreditCents, totalCents);
++    return {
++      creditAppliedCents,
++      amountDueCents: totalCents - creditAppliedCents,
++      closingCreditCents: openingCreditCents - creditAppliedCents,
++    };
++  }
++
++  return {
++    creditAppliedCents: 0,
++    amountDueCents: 0,
++    closingCreditCents: totalCents < 0
++      ? openingCreditCents - totalCents
++      : openingCreditCents,
++  };
++}
++
+ export function buildInvoice(request: InvoiceRequest): Invoice {
+-  const monthDays = daysInPeriod(request.period);
++  const { accountId, period, taxStatus } = request;
++  const monthDays = daysInPeriod(period);
+   const lines: InvoiceLine[] = [];
+   let subtotalCents = 0;
+   let taxCents = 0;
+ 
+   for (const entry of request.entries) {
+-    if (entry.accountId === request.accountId) {
+-      if (entry.occurredAt.slice(0, 7) === request.period) {
+-        if (entry.status === 'posted') {
+-          if (entry.kind === 'charge') {
+-            const tariff = tariffs[entry.meter];
+-            const fullAmount = tariff.centsPerUnit * entry.quantity;
+-            const activeDays = entry.activeDays ?? monthDays;
+-            const prorated = Math.round((fullAmount * activeDays) / monthDays);
+-            let lineTax = 0;
+-            if (request.taxStatus === 'domestic' && tariff.taxable) {
+-              lineTax = Math.round(prorated * domesticTaxRate);
+-            }
+-
+-            lines.push({
+-              id: entry.id,
+-              kind: entry.kind,
+-              meter: entry.meter,
+-              description: tariff.description,
+-              amountCents: prorated,
+-              taxCents: lineTax,
+-            });
+-            subtotalCents += prorated;
+-            taxCents += lineTax;
+-          } else {
+-            const tariff = tariffs[entry.meter];
+-            const fullAmount = tariff.centsPerUnit * entry.quantity;
+-            const activeDays = entry.activeDays ?? monthDays;
+-            const prorated = Math.round((fullAmount * activeDays) / monthDays);
+-            let lineTax = 0;
+-            if (request.taxStatus === 'domestic' && tariff.taxable) {
+-              lineTax = Math.round(prorated * domesticTaxRate);
+-            }
+-
+-            // Subtraction keeps zero-valued credit rows at positive zero.
+-            const creditAmount = 0 - prorated;
+-            const creditTax = 0 - lineTax;
+-            lines.push({
+-              id: entry.id,
+-              kind: entry.kind,
+-              meter: entry.meter,
+-              description: tariff.description + ' credit',
+-              amountCents: creditAmount,
+-              taxCents: creditTax,
+-            });
+-            subtotalCents += creditAmount;
+-            taxCents += creditTax;
+-          }
+-        }
+-      }
++    if (
++      entry.accountId !== accountId ||
++      entry.occurredAt.slice(0, 7) !== period ||
++      entry.status !== 'posted'
++    ) {
++      continue;
+     }
++
++    const line = priceLine(entry, monthDays, taxStatus);
++    lines.push(line);
++    subtotalCents += line.amountCents;
++    taxCents += line.taxCents;
+   }
+ 
+   const totalCents = subtotalCents + taxCents;
+   const openingCreditCents = request.openingCreditCents ?? 0;
+-  let amountDueCents = 0;
+-  let creditAppliedCents = 0;
+-  let closingCreditCents = openingCreditCents;
+-
+-  if (totalCents > 0) {
+-    if (openingCreditCents >= totalCents) {
+-      creditAppliedCents = totalCents;
+-      closingCreditCents = openingCreditCents - totalCents;
+-    } else {
+-      creditAppliedCents = openingCreditCents;
+-      amountDueCents = totalCents - openingCreditCents;
+-      closingCreditCents = 0;
+-    }
+-  } else if (totalCents < 0) {
+-    closingCreditCents += 0 - totalCents;
+-  }
+-
+   return {
+-    accountId: request.accountId,
+-    period: request.period,
++    accountId,
++    period,
+     lines,
+     subtotalCents,
+     taxCents,
+     totalCents,
+     openingCreditCents,
+-    creditAppliedCents,
+-    amountDueCents,
+-    closingCreditCents,
++    ...settleBalance(totalCents, openingCreditCents),
+   };
+ }

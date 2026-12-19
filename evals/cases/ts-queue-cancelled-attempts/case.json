@@ -1,0 +1,7 @@
+{
+  "title": "Canceled jobs release queue slots before their workers exit",
+  "kind": "bug-fix",
+  "tags": ["typescript", "bug-fix", "heldout"],
+  "max_turns": 30,
+  "timeout_s": 900
+}

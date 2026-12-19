@@ -1,0 +1,3 @@
+- Explains that `null` is intended. `freeWindows` reports a continuous gap long enough for the appointment, and finishing exactly at closing is allowed for a valid start.
+- Points to the opening-relative start grid in the README or source and applies it to the report. With a 09:10 opening and a 15-minute step, the first eligible start after the busy appointment is 09:55, which would end at 10:25.
+- Shows how the caller can get 09:45–10:15 with the existing API and the same opening and busy times, for example by passing `stepMinutes: 5` or `stepMinutes: 1`.

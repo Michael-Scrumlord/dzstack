@@ -1,0 +1,36 @@
+diff --git a/roster_calendar/rules.py b/roster_calendar/rules.py
+index 32baddd..1d65da8 100644
+--- a/roster_calendar/rules.py
++++ b/roster_calendar/rules.py
+@@ -70,12 +70,7 @@ class Rule:
+         last_slot = self._last_slot(
+             _month_distance(self.start, upper) // self.interval
+         )
+-        if first_slot > last_slot:
+-            return
+-
+-        current = _add_months(self.start, first_slot * self.interval)
+         for slot in range(first_slot, last_slot + 1):
++            current = _add_months(self.start, slot * self.interval)
+             if lower <= current <= upper:
+                 yield current
+-            if slot < last_slot:
+-                current = _add_months(current, self.interval)
+diff --git a/tests/test_rules.py b/tests/test_rules.py
+index 7194e3c..12c6f19 100644
+--- a/tests/test_rules.py
++++ b/tests/test_rules.py
+@@ -41,3 +41,13 @@ def test_monthly_rule_handles_the_last_day_of_february(year, last_day):
+ def test_inverted_window_is_empty():
+     rule = Rule(date(2025, 1, 12), "monthly")
+     assert list(rule.between(date(2025, 3, 30), date(2025, 3, 1))) == []
++
++
++def test_monthly_rule_restores_the_original_day_after_february():
++    rule = Rule(date(2025, 1, 31), "monthly")
++    march_end = date(2025, 3, 31)
++
++    assert list(rule.between(date(2025, 2, 1), march_end)) == [
++        date(2025, 2, 28), march_end
++    ]
++    assert list(rule.between(date(2025, 3, 1), march_end)) == [march_end]

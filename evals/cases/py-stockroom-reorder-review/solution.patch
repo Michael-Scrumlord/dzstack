@@ -1,0 +1,13 @@
+diff --git a/REVIEW.md b/REVIEW.md
+new file mode 100644
+index 0000000..414a46d
+--- /dev/null
++++ b/REVIEW.md
+@@ -0,0 +1,7 @@
++# Stockroom reorder review
++
++1. **Existing databases cannot use either new command.** In `stockroom/store.py`, startup still uses `CREATE TABLE IF NOT EXISTS` to initialize `items`. If a shop opens a database created by the current release, the existing table keeps its old schema. Both `reorder` and `set-reorder` then exit with a missing-column error for `reorder_at`. Add an upgrade path that adds the nullable column to the existing table and preserves both the catalog and movements.
++2. **The report drops newly registered items with no stock history.** The inner join in `reorder_report` drops a SKU with no movement rows before the report can evaluate its balance. After `add SHIM "Brass shim"` and `set-reorder SHIM 3`, `list` shows zero on hand, but `reorder` omits SHIM. Keep the catalog row with a left join and use zero for the empty sum, as `balances` does.
++3. **The report skips a SKU exactly at its reorder level.** For a part with a recorded count of 4 and a reorder level of 4, the strict less-than comparison in `reorder_report` suppresses the row. The README says the part is due at that count. Use an inclusive comparison.
++
++A level of zero survives the SQL null filter, and `off` clears the level to SQL NULL. SQLite counts a matched row on a repeated identical update, so the unknown-SKU check also works when the setting is unchanged. A negative stock balance is valid under the documented movement workflow.

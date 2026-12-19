@@ -1,0 +1,7 @@
+{
+  "title": "Monthly roster dates drift after short months",
+  "kind": "bug-fix",
+  "tags": ["python", "bug-fix", "heldout"],
+  "max_turns": 30,
+  "timeout_s": 900
+}

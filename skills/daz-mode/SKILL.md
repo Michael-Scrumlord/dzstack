@@ -76,6 +76,7 @@ For larger tasks, load the first that fits.
 - Defect to reproduce and fix: `playbooks/bug-fix.md`
 - Structure changes, behavior does not: `playbooks/refactoring.md`
 - Visual bug or layout match: `playbooks/ui-parity.md`
+- New UI or a restyle: `playbooks/ui-direction.md`
 - Measured slowness: `playbooks/perf-issue.md`
 - Improve one metric over many rounds: `playbooks/hillclimb.md`
 - Diagnose a live symptom: `playbooks/runtime-forensics.md`

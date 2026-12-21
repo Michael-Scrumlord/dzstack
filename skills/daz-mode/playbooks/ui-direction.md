@@ -1,0 +1,15 @@
+### UI Direction Playbook
+
+New UI, or a restyle: choose the look deliberately before writing styles. Generated UI converges on one default look, and a ban list only nudges it. A point of view, divergent options, one pick, computed tokens and a critique do the work.
+
+1. **Follow the design process that exists.** If the project (a design playbook in its docs, an agent-instructions pointer, a design system) or the environment names one, follow it instead of this page: it knows the tools and the gates.
+2. **Brief.** Five lines: the audience; the job (what a person gets done here); where and how it is used (device, distance, light, how often); three mood words; what it must not look like. Ask for what is missing; if nobody can answer, log the assumption. A spec that names fonts, hex values or a layout has given a constraint, not a brief: keep it, log it, design within it.
+3. **References.** Pick 3-6 real examples that fit the brief (the owner's own collection first, if there is one). For each write what to learn (a mechanism: a grid, a header, a type system, how data is staged) and what not to copy. Learn, never clone a page.
+4. **Three directions that differ** in hue family, type class (sans, serif, slab, display) and density. Each shows real content from the app, one signature element drawn from the subject's world, and a token preview (colour and type). Check each against the defaults below; change any that matches one the brief did not ask for. If two look alike when squinted at, change one axis until they don't.
+5. **One pick.** The owner picks. If the owner is away, send the three and carry on with the work that does not depend on the look. If the work is explicitly unattended, a critic from a different model provider than the builder picks against the brief, and the pick is logged for the owner to overturn. Never a random pick, never the builder grading itself.
+6. **Tokens computed, not typed.** From the pick: perceptual (OKLCH) colour ramps found by contrast target, semantic roles, a background-border-text triplet per status; a modular type scale (1.125-1.2 for apps) with line height, tracking and tabular figures for data; open fonts, self-hosted. Components use roles, never raw values.
+7. **Build, then critique.** Screenshot every main screen at phone and desktop width with real-sized data, and have a model from a different provider than the builder judge it against the brief and the chosen direction: hierarchy, alignment and centring, header, rhythm, colour with purpose, type, and "would a stranger mistake this for the default?". Fix, and one more round at most. Then the mechanical checks: layout, accessibility, and every asset loading on the deployed app (a deploy can drop a folder the dev copy has).
+
+Defaults to avoid unless the brief asks for them: cream paper with a serif and a terracotta accent; near-black with one acid accent; hairline-ruled broadsheet columns; identical rounded cards with one soft shadow and gradient washes; template chrome (a caps eyebrow over every heading, `A · B · C` strings, `→` on links).
+
+Adapted from Anthropic's `frontend-design` skill and Impeccable (both Apache-2.0).

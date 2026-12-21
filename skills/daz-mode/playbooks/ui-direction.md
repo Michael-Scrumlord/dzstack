@@ -10,6 +10,8 @@ New UI, or a restyle: choose the look deliberately before writing styles. Genera
 6. **Tokens computed, not typed.** From the pick: perceptual (OKLCH) colour ramps found by contrast target, semantic roles, a background-border-text triplet per status; a modular type scale (1.125-1.2 for apps) with line height, tracking and tabular figures for data; open fonts, self-hosted. Components use roles, never raw values.
 7. **Build, then critique.** Screenshot every main screen at phone and desktop width with real-sized data, and have a model from a different provider than the builder judge it against the brief and the chosen direction: hierarchy, alignment and centring, header, rhythm, colour with purpose, type, and "would a stranger mistake this for the default?". Fix, and one more round at most. Then the mechanical checks: layout, accessibility, and every asset loading on the deployed app (a deploy can drop a folder the dev copy has).
 
-Defaults to avoid unless the brief asks for them: cream paper with a serif and a terracotta accent; near-black with one acid accent; hairline-ruled broadsheet columns; identical rounded cards with one soft shadow and gradient washes; template chrome (a caps eyebrow over every heading, `A · B · C` strings, `→` on links).
+Defaults to avoid unless the brief asks for them: cream paper with a serif and a terracotta accent; near-black with one acid accent; hairline-ruled broadsheet columns; identical rounded cards with one soft shadow and gradient washes; template chrome (a caps eyebrow over every heading, `A · B · C` strings, `→` on links); quiet text decoration (small italic or underlined asides, helper lines that repeat a label).
+
+Text earns its place: no text where a graphic says it better (an icon, a status mark, a meter), and a line only when the page needs it and nothing else can carry it.
 
 Adapted from Anthropic's `frontend-design` skill and Impeccable (both Apache-2.0).

@@ -1,0 +1,7 @@
+{
+  "title": "A failed nightly run: find in a long log why two tills come up short",
+  "kind": "debugging",
+  "tags": ["python", "debugging", "long-output"],
+  "max_turns": 60,
+  "timeout_s": 1200
+}

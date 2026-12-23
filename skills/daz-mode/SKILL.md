@@ -36,34 +36,18 @@ Follow `unslop`. Short declarative sentences, no `—`, no filler. Keep trade-of
 
 ## Principles
 
-Each line is the trigger for reading that skill.
+Each line is the trigger for reading that skill. The other principles are linked from the playbooks and skills that need them.
 
-- `principle-laziness-protocol`: sizing a diff, tempted to add layers. Smallest change that works.
-- `principle-foundational-thinking`: choosing core types and data structures first.
-- `principle-redesign-from-first-principles`: a new requirement bends an old design.
 - `principle-attack-the-premise`: two fixes sharing one premise failed the same gate.
 - `principle-subtract-before-you-add`: sequencing a refactor or rewrite. Delete first.
-- `principle-minimize-reader-load`: code is hard to trace. Collapse layers and hidden state.
 - `principle-outcome-oriented-execution`: planned migrations. No throwaway compatibility states.
 - `principle-experience-first`: product or UX scope trade-offs.
 - `principle-exhaust-the-design-space`: novel design with no precedent. Prototype 2-3 options.
-- `principle-build-the-lever`: repetitive or bulk work. Write the script that does or proves it.
-- `principle-zero-dependency-inflation`: considering a new package.
 - `principle-derive-state-never-duplicate-it`: stores, caches, UI state. One source of truth.
-- `principle-model-the-domain`: branchy or stateful logic. Encode it in a structure.
-- `principle-boundary-discipline`: validation, error handling, adapters. Guard at the boundary.
-- `principle-type-system-discipline`: designing types. Make illegal states unrepresentable.
 - `principle-make-operations-idempotent`: steps that rerun after crashes or retries.
 - `principle-migrate-callers-then-delete-legacy-apis`: replacing an internal API.
 - `principle-separate-before-serializing-shared-state`: concurrent writers to one resource.
 - `principle-fail-loud-and-fast`: error handlers and fallbacks. Never swallow errors.
-- `principle-prove-it-works`: before declaring done. Check the real artifact.
-- `principle-fix-root-causes`: debugging. Reproduce, then fix the cause.
-- `principle-sequence-verifiable-units`: multi-step work. Each unit ends in a check.
-- `principle-test-behavior-not-implementation`: writing a test. Call it like a user, assert literals.
-- `principle-guard-the-context-window`: large outputs or repeated reads. Summarize.
-- `principle-never-block-on-the-human`: tempted to ask about reversible work. Proceed.
-- `principle-encode-lessons-in-structure`: writing the same instruction twice. Make it a check.
 
 ## Playbooks
 

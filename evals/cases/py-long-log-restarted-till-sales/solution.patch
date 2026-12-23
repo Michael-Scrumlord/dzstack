@@ -1,0 +1,39 @@
+diff --git a/tests/test_settle.py b/tests/test_settle.py
+index 6f87470..44a63d0 100644
+--- a/tests/test_settle.py
++++ b/tests/test_settle.py
+@@ -40,3 +40,10 @@ def test_a_missing_sale_stops_the_transfer():
+     assert not report.ok
+     assert [b.terminal for b in report.short_lines] == ["T01"]
+     assert "nothing sent to the bank" in lines[-1]
++
++
++def test_receipt_numbers_that_start_again_after_a_restart_are_new_sales():
++    later = Sale(1, NINE + timedelta(hours=5), 250, "card")
++    uploads = [upload(1, "T01", [sale(1)]), upload(2, "T01", [later], boot=2)]
++    report = settle_day(uploads, [ZReport("T01", 2, 500)], lambda line: None)
++    assert report.ok
+diff --git a/tillsettle/ledger.py b/tillsettle/ledger.py
+index ca7e532..13e7930 100644
+--- a/tillsettle/ledger.py
++++ b/tillsettle/ledger.py
+@@ -18,14 +18,15 @@ def receipt_ref(terminal: str, sale: Sale) -> str:
+ 
+ @dataclass
+ class Ledger:
+-    _entries: dict[str, Entry] = field(default_factory=dict)
++    # keyed by the sale itself: receipt numbers start again when a till is switched off and on
++    _entries: dict[tuple, Entry] = field(default_factory=dict)
+ 
+     def post(self, terminal: str, sale: Sale) -> bool:
+         """Accepts a sale. False when it is already in the ledger (a till sent it again)."""
+-        ref = receipt_ref(terminal, sale)
+-        if ref in self._entries:
++        key = (terminal, sale.seq, sale.sold_at)
++        if key in self._entries:
+             return False
+-        self._entries[ref] = Entry(ref, terminal, sale)
++        self._entries[key] = Entry(receipt_ref(terminal, sale), terminal, sale)
+         return True
+ 
+     def entries(self, terminal: str | None = None) -> list[Entry]:

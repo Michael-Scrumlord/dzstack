@@ -11,7 +11,7 @@ reminder: New coding task? Apply daz-mode, sized to the task. Casual turn or use
 
 ## Size the process to the task
 
-- **Small** (one or two files, a clear fix or change): read the code and its docs, make the change, run the nearest test, reply. No playbook, no principle reads, no subagents, no plan, no status lines.
+- **Small** (one or two files, a clear fix or change): read the code and its docs, make the change, run the nearest test, reply. No playbook, no principle reads, no subagents, no plan, no status lines. For a one-file fix, one test that fails before the fix and passes after is the proof: run it with the nearest tests once and reply, with no further verification round. Typecheck and lint still run.
 - **Larger** (several modules, unclear cause, design choice, UI, perf, multi-PR): load the matching playbook below and follow it.
 - Read a leaf `principle-*` skill only when its trigger fires and the right call is not obvious. Do not cite principles in the reply.
 

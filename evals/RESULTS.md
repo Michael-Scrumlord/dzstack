@@ -2,7 +2,7 @@
 
 Each comparison below says what ran. The numbers come from `run.py report`. A difference counts only when its 95% bootstrap interval excludes zero.
 
-## 2026-12-23: cost pass. Six ways to make daz-mode cheaper, measured one at a time; none is taken (Claude Code, Sonnet 5.5, 3 runs each)
+## 2026-12-23: cost pass. Six ways to make daz-mode cheaper, measured one at a time; none reaches the target, and the short path for a one-file fix is merged anyway (Claude Code, Sonnet 5.5, 3 runs each)
 
 **The question.** On these tasks the pack costs about a quarter more per run than no pack. The goal (issue 14) was a change that keeps main's score and brings the cost to about 15% over `vanilla`. Six ideas were on the list; each was to be measured as its own arm.
 
@@ -13,9 +13,9 @@ Each comparison below says what ran. The numbers come from `run.py report`. A di
 | Arm | Runs | Pass rate | Required checks | Mean score | Cost per run | Over vanilla | Turns |
 |---|---|---|---|---|---|---|---|
 | vanilla | 63 | 87% | 94.9% | 0.922 | $0.118 | | 6.2 |
-| stack (main) | 63 | 92% | 97.0% | 0.959 | $0.147 | +24% | 6.9 |
+| stack (main at `b60fb1a`) | 63 | 92% | 97.0% | 0.959 | $0.147 | +24% | 6.9 |
 | 1: stop when stuck | 63 | 89% | 95.4% | 0.948 | $0.147 | +24% | 6.7 |
-| 2: short path for a one-file fix | 63 | 90% | 96.6% | 0.956 | $0.144 | +22% | 6.5 |
+| 2: short path for a one-file fix (main since 2026-12-24) | 63 | 90% | 96.6% | 0.956 | $0.144 | +22% | 6.5 |
 | 4: quiet tool output | 63 | 84% | 95.4% | 0.952 | $0.144 | +22% | 7.0 |
 | router on demand, with 2 | 63 | 86% | 94.9% | 0.936 | $0.144 | +22% | 7.0 |
 
@@ -24,10 +24,10 @@ Each figure is the mean of the 21 case means. `stack` against `vanilla`: score +
 **Each idea, against `stack`** (paired per case, 95% bootstrap interval; better/worse/tied cases):
 
 1. **Stop when stuck.** A ninth rule: "After three attempts that leave the same check failing, stop and report what blocks it and what you tried. More variations of one idea cost tokens and rarely land." Cost +$0.0002 [-0.0043, +0.0052]; score -0.010 [-0.028, +0.004], 1/4/16. It saves nothing, so it is not taken.
-2. **A short path for a one-file fix.** Added to the Small bullet: "For a one-file fix, one test that fails before the fix and passes after is the proof: run it with the nearest tests once and reply, with no further verification round. Typecheck and lint still run." Cost -$0.0032 [-0.0076, +0.0007], about 2%; turns -0.35 [-0.90, +0.16]; score -0.003 [-0.011, +0.005], 3/4/14. The only idea that moves cost the right way, but the saving is inside the noise and leaves the pack at 22% over vanilla. Not taken.
+2. **A short path for a one-file fix.** Added to the Small bullet: "For a one-file fix, one test that fails before the fix and passes after is the proof: run it with the nearest tests once and reply, with no further verification round. Typecheck and lint still run." Cost -$0.0032 [-0.0076, +0.0007], about 2%; turns -0.35 [-0.90, +0.16]; score -0.003 [-0.011, +0.005], 3/4/14. The only idea that moves cost the right way, but the saving is inside the noise and leaves the pack at 22% over vanilla, so it does not reach the target. Merged on 2026-12-24 all the same, by the owner's decision: it keeps the score, and what saving there is points the right way. `SKILL.md` grows from 6,235 to 6,433 bytes.
 3. **Load less up front.** Landed before this pass as the cut from 26 principle triggers to ten: the pack's fixed text went from about 3,390 to 3,005 tokens on every turn (each figure is first-turn context against a `vanilla` run of the same case on the same day). It is part of `stack`.
 4. **Quiet tool output.** A ninth rule: "Run tests and builds so they print failures and a summary (`pytest -q`, a failures-only reporter, a build's last lines). Send long output to a file and read it with `grep` or `tail`: everything printed is re-read on every later turn." Cost -$0.0028 [-0.0078, +0.0015]. Pass rate -0.079 [-0.159, -0.016], 99% [-0.190, 0.000]: worse on 4 cases and better on none (required checks failed in the flaky-CI case, the long CLI and the version parser). Rejected.
-5. **Fewer words, same rules.** Not built. `SKILL.md` is 6,235 bytes on main, already below the 6,382 bytes an earlier attempt at ideas 3 and 5 together reached, and a pass that keeps every condition and reason finds about 3% more.
+5. **Fewer words, same rules.** Not built. `SKILL.md` was 6,235 bytes on `stack`, already below the 6,382 bytes an earlier attempt at ideas 3 and 5 together reached, and a pass that keeps every condition and reason finds about 3% more.
 6. **Large read-only sweeps go to a scout subagent.** Added to Subagents: "For a read-only sweep with a large input and a small answer (a big repo, a long CI log, a long doc), delegate to `fast-scout` and ask for exact lines (`file:line`, errors quoted word for word), not a paraphrase." Run on the long-log case only (3 runs): no run delegated, and it cost $0.095 against $0.092. Not taken.
 
 **The combination: load the router only for larger tasks, with idea 2.** The playbook list, the principle triggers and the subagent rules moved to a `router.md` that the Larger bullet says to read first. `SKILL.md` went from 6,235 to 3,298 bytes and the pack's fixed text from 3,005 to 1,784 tokens per turn. The reasoning was that the router looked unused: on 2026-12-19 a playbook was opened in 2 of 123 pack runs. Result against `stack`: score -0.023 [-0.040, -0.007], 99% [-0.047, -0.004], 1/7/13; pass rate -0.063 [-0.127, -0.016], 99% [-0.143, 0.000], 0/4/17; cost -$0.0029 [-0.0080, +0.0026]. Rejected. The runs wrote fewer tokens but took as many turns and produced more output, and they failed more required checks on the hard cases (the migration backfill, the plugin export, the lost update, the flaky CI). This run cannot separate the router's move from idea 2, but idea 2 alone did not lower the score, so the likelier reading is that the router's one-line cues shape the work even when no playbook is opened. It stays in `SKILL.md`.
@@ -38,9 +38,9 @@ Each figure is the mean of the 21 case means. `stack` against `vanilla`: score +
 
 **Where arms were weaker than `stack`.** Every idea arm failed the migration backfill in all three runs, as `vanilla` does; `stack` passed it once. Beyond that, idea 1: the ambiguous ticket (2 of 3 passes against 3 of 3) and the double release (score 0.67 against 0.82). Idea 2: nothing else. Idea 4: the long CLI (0 of 3 against 2 of 3), the flaky CI and the version parser (2 of 3 against 3 of 3 each). The combination: the plugin export, the lost update and the flaky CI (2 of 3 against 3 of 3 each) and the two judged explanations (0.76 against 0.82, 0.78 against 0.89).
 
-**Gaps.** The held-out cases and a small model were not run: nothing was chosen, so there was nothing to validate. The router move was measured only together with idea 2. `vanilla` on the 20 original cases is four days older than the other arms.
+**Gaps.** The held-out cases and a small model were not run, so idea 2 is in main without either check. The router move was measured only together with idea 2. `vanilla` on the 20 original cases is four days older than the other arms.
 
-**What it adds up to.** No idea reaches the target, and nothing changes in the pack. The ideas that trim behaviour save nothing measurable (1, 2, 6), and the two that cut the most, quiet output and a router loaded on demand, cost correctness. On short tasks daz-mode costs about 24% more than no pack; about half of that is its own text written once per session, and the rest is the tests it adds, which are also where its score comes from.
+**What it adds up to.** No idea reaches the target. One change is in the pack all the same: idea 2, so main from 2026-12-24 is the idea 2 arm. Against `vanilla` that arm scores +0.034 [+0.013, +0.058] (better on 11 cases, worse on 2, tied on 8) for +$0.026 [+0.018, +0.034] a run. The ideas that trim behaviour save nothing measurable (1, 2, 6), and the two that cut the most, quiet output and a router loaded on demand, cost correctness. On short tasks daz-mode costs a little under a quarter more than no pack (24% before idea 2 and 22% with it, a difference inside the noise); about half of that is its own text written once per session, and the rest is the tests it adds, which are also where its score comes from.
 
 ## 2026-12-19: main (095a2f6) against no pack, on the original 20 cases and two held-out sets (Claude Code, Sonnet 5.5, 3 runs each)
 
